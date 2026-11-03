@@ -429,14 +429,14 @@ __config_schema__ = {
     "tts_python": {
         "type": "text", "label": "TTS 解释器", "group": "语音", "advanced": True,
         "path": "tts_python",
-        "help": "装了 piper 的 python（默认 /root/mybot2/tts-venv/bin/python）",
-        "default": "/root/mybot2/tts-venv/bin/python",
+        "help": "装了 piper 的 python（默认 /root/botnest/tts-venv/bin/python）",
+        "default": "/root/botnest/tts-venv/bin/python",
     },
     "tts_model": {
         "type": "text", "label": "TTS 音色模型", "group": "语音", "advanced": True,
         "path": "tts_model",
         "help": "piper 的 .onnx 路径（默认中文女声 zh_CN-huayan-medium）",
-        "default": "/root/mybot2/data/tts/zh_CN-huayan-medium.onnx",
+        "default": "/root/botnest/data/tts/zh_CN-huayan-medium.onnx",
     },
     "tts_max_chars": {
         "type": "number", "label": "语音最长字数", "group": "语音",
@@ -1224,8 +1224,8 @@ CONFIG = {
     "tts_enabled": True,
     "tts_backend": "auto",        # auto=先 edge(像真人)、失败回退 piper(离线)
     "tts_voice": "zh-CN-XiaoyiNeural",
-    "tts_python": "/root/mybot2/tts-venv/bin/python",
-    "tts_model": "/root/mybot2/data/tts/zh_CN-huayan-medium.onnx",
+    "tts_python": "/root/botnest/tts-venv/bin/python",
+    "tts_model": "/root/botnest/data/tts/zh_CN-huayan-medium.onnx",
     "tts_max_chars": 40,
     "tts_timeout": 60,
 
