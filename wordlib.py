@@ -784,7 +784,20 @@ def is_privileged(user_id: int) -> bool:
         return False
 
 # ========== 图片缓存 ==========
-CACHE_DIR = os.path.expanduser("~/napcat/cache/images")
+def _resolve_cache_dir():
+    """图片缓存目录：优先用实例 config.json 的 NAPCAT_CACHE_HOST（= NapCat 容器挂载的宿主机目录），
+    否则退回 ~/napcat/cache/images（Windows 原生 NapCat / 老部署）。
+    不这样做的话，图片会写到一个容器根本挂载不到的地方 → 发出去是坏图。"""
+    try:
+        from utils.config import get_config
+        explicit = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
+        if explicit:
+            return explicit
+    except Exception:
+        pass
+    return os.path.expanduser("~/napcat/cache/images")
+
+CACHE_DIR = _resolve_cache_dir()
 CONTAINER_CACHE_PATH = "/app/cache/images"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
