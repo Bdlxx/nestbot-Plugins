@@ -206,6 +206,10 @@ class Downloader:
         retries = self.cfg.download_retry_times
         max_bytes = self.max_size * 1024 * 1024
         for attempt in range(retries + 1):
+            # 每次尝试都重置：client.get() 若在拿到响应头之前就抛（CDN 断连 / TLS reset），
+            # except 分支仍会引用它；不初始化就是 UnboundLocalError，会把一次可重试的
+            # 网络抖动变成整条消息发送失败（2026-11-14 依星 B 站视频连续 127 次）。
+            content_length = None
             try:
                 async with self.client.get(
                     url, headers=headers, allow_redirects=True, proxy=proxy
@@ -225,7 +229,9 @@ class Downloader:
 
                     # 大文件优先分段（单连接被 CDN 限速/掐断时快一个数量级，
                     # 且断了只补那一段）；服务端不支持 Range 时自动回退单连接。
-                    if PARALLEL_CONNECTIONS > 1 and content_length >= MIN_PARALLEL_SIZE:
+                    # 服务端可能不发 Content-Length（chunked），此时为 None，不能直接和 int 比
+                    if (PARALLEL_CONNECTIONS > 1 and content_length is not None
+                            and content_length >= MIN_PARALLEL_SIZE):
                         try:
                             await self._parallel_streamd(
                                 url, part_path, state_path, headers, proxy,
