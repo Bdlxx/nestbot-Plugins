@@ -211,8 +211,13 @@ class Downloader:
             # 网络抖动变成整条消息发送失败（2026-11-14 依星 B 站视频连续 127 次）。
             content_length = None
             try:
+                # 部分 CDN（B 站 cos/ali 节点）对**不带 Range 的整文件 GET** 返回 567（反盗链页），
+                # 只对 Range 请求给 206。探测也统一用 bytes=0-：语义仍是"从头取全量"，
+                # 但能拿到 206 + 正常 Content-Length；不支持 Range 的站点会忽略它、照常 200。
+                probe_headers = dict(headers)
+                probe_headers.setdefault("Range", "bytes=0-")
                 async with self.client.get(
-                    url, headers=headers, allow_redirects=True, proxy=proxy
+                    url, headers=probe_headers, allow_redirects=True, proxy=proxy
                 ) as response:
                     if response.status >= 400:
                         raise ClientError(f"HTTP {response.status} {response.reason}")
@@ -408,8 +413,8 @@ class Downloader:
         if reusable is None and part_path.exists():
             part_path.unlink(missing_ok=True)        # 状态不可信 → 半成品也丢掉
         req_headers = dict(headers)
-        if have:
-            req_headers["Range"] = f"bytes={have}-"
+        # 与 aiohttp 路径同因：B 站 CDN 对无 Range 的整文件 GET 返回 567
+        req_headers["Range"] = f"bytes={have}-" if have else "bytes=0-"
         r = _req.get(url, headers=req_headers, timeout=60, stream=True)
         try:
             if have and r.status_code == 200:        # 服务端忽略 Range → 重来
