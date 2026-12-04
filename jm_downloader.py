@@ -17,7 +17,7 @@ __plugin_name_cn__ = "JM下载"
 __plugin_name_en__ = "jm_downloader"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "jm命令下载禁漫本子并转PDF分享，自动更新jmcomic库"
-__plugin_author__ = "NapCat-WordLibBot"
+__plugin_author__ = "NestBot"
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）

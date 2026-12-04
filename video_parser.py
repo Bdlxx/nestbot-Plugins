@@ -5,7 +5,7 @@ YouTube、TikTok、Instagram、Twitter、Iwara、Pixiv、网易云、QQ空间
 
 解析核心：astrbot_plugin_parser 复刻版（video_parser_core）
 来源仓库：https://github.com/Zhalslar/astrbot_plugin_parser
-本文件为适配 NapCat-WordLibBot 的魔改版（去旧版解析逻辑，仅保留新核心），
+本文件为适配 NestBot 的魔改版（去旧版解析逻辑，仅保留新核心），
 video_parser_core/ 目录为该仓库核心代码的移植（含 astrbot 兼容层）。
 """
 
@@ -14,7 +14,7 @@ __plugin_name_cn__ = "视频解析"
 __plugin_name_en__ = "video_parser"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "多平台视频/图文解析去水印（B站/抖音/微博/小红书/快手/YouTube等16平台）"
-__plugin_author__ = "NapCat-WordLibBot"
+__plugin_author__ = "NestBot"
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）

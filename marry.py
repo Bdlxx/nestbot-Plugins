@@ -14,6 +14,7 @@ sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from utils.api import (send_message, prefer_transport, official_bound,
                        upload_markdown_image)
 from utils.config import get_config, get_master_qq, get_napcat_http, get_access_token
+from utils.timeutil import today_key as _tz_today
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
 from utils.command_registry import CommandRegistry
 
@@ -193,7 +194,7 @@ __plugin_name_cn__ = "结婚插件"
 __plugin_name_en__ = "marry"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "群内每日结婚/离婚系统"
-__plugin_author__ = "NapCat-WordLibBot"
+__plugin_author__ = "NestBot"
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -521,7 +522,8 @@ def save_cd(data):
     _write_json(CD_FILE, data)
 
 def get_today_key():
-    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+    # 2026-12-04：统一走 utils.timeutil（北京时间；无 tzdata 也能用）
+    return _tz_today()
 
 def get_group_members(group_id):
     try:

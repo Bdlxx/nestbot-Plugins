@@ -1,6 +1,6 @@
-# NapCat-WordLibBot 插件仓库
+# NestBot 插件仓库
 
-基于 NapCat 的 QQ 机器人框架（[NapCat-WordLibBot](https://github.com/Bdlxx/NapCat-WordLibBot)）的独立插件仓库。
+基于 NapCat 的 QQ 机器人框架（[NestBot](https://github.com/Bdlxx/nestbot)）的独立插件仓库。
 
 主仓库安装脚本（install.sh）在部署/更新时会自动从本仓库拉取插件到 `plugins/` 目录，
 无需手动下载。**词库插件（wordlib.py）作为核心插件保留在主仓库**，其余插件都在本仓库。
@@ -39,7 +39,7 @@ __plugin_author__ = "作者"
 ## 手动安装/更新
 
 ```bash
-git clone --depth 1 https://github.com/Bdlxx/NapCat-WordLibBot-Plugins.git /tmp/napbot_plugin_repo
+git clone --depth 1 https://github.com/Bdlxx/nestbot-Plugins.git /tmp/napbot_plugin_repo
 cp /tmp/napbot_plugin_repo/*.py /root/mybot_<QQ>/plugins/
 ```
 

@@ -10,7 +10,7 @@ __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
 __plugin_version__ = "1.1.0"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
-__plugin_author__ = "NapCat-WordLibBot"
+__plugin_author__ = "NestBot"
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）

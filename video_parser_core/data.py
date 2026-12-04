@@ -1,9 +1,13 @@
 import hashlib
 from asyncio import Task
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypedDict
+
+# 2026-12-04：时间戳格式化统一按北京时间（UTC+8 无夏令时，固定偏移即可）。
+# 这里不 import utils.timeutil：video_parser_core 是插件仓的独立子模块，可能被单独复用。
+_TZ_CN = timezone(timedelta(hours=8))
 
 
 def repr_path_task(path_task: Path | Task[Path]) -> str:
@@ -259,9 +263,9 @@ class ParseResult:
         return None
 
     def formatted_datetime(self, fmt: str = "%Y-%m-%d %H:%M:%S") -> str | None:
-        """格式化时间戳"""
+        """格式化时间戳（北京时间）"""
         return (
-            datetime.fromtimestamp(self.timestamp).strftime(fmt)
+            datetime.fromtimestamp(self.timestamp, _TZ_CN).strftime(fmt)
             if self.timestamp is not None
             else None
         )
