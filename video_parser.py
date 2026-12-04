@@ -93,6 +93,12 @@ __config_schema__ = {
         "help": "单个资源下载的超时时间（若另配了 download_timeout，后者优先）",
         "default": 60,
     },
+    "download_sock_read": {
+        "type": "number", "label": "读超时(秒)", "group": "解析核心", "advanced": True,
+        "path": "download_sock_read", "min": 5, "max": 120, "step": 5, "unit": "秒",
+        "help": "连接建立后超过该秒数收不到字节就判卡死并重试（只影响起步/中途卡死，不限制总时长）",
+        "default": 30,
+    },
     "download_retry_times": {
         "type": "number", "label": "下载重试次数", "group": "解析核心", "advanced": True,
         "path": "download_retry_times", "min": 0, "max": 10, "step": 1, "unit": "次",
@@ -135,6 +141,18 @@ __config_schema__ = {
         "path": "bili_cookie",
         "help": "含 SESSDATA 的 B站 Cookie，用于绕过 412 风控；也可发「B站登录」扫码（扫码结果存在共享 cookie 池）",
         "default": "buvid3=F4A54186-79A6-9DF8-8804-B0B7B5F2162E63952infoc; b_nut=1788701463; bsource=search_sm; _uuid=A7898268-106D1-F8B10-EC4A-73B710C69915D65272infoc; bili_ticket=eyJhbGciOiJIUzI1NiIsImtpZCI6InMwMyIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3ODg5NjA2NjUsImlhdCI6MTc4ODcwMTQwNSwicGx0IjotMX0.-KKo76_ztIu28x67iE7MAbYtjtv2UQRTB2TJG8ZXTJI; bili_ticket_expires=1788960605; bmg_af_switch=1; bmg_src_def_domain=i2.hdslb.com; buvid_fp=5927570ba842a6cce21a645b14803179; buvid4=C3F4D1E7-EEFA-7362-3C62-8BA37A5E3C0465996-126090621-joqonVuSK2N4kYNOsFxgsSnl/8bDdHAa7EQDwnMVE8qJFEbCIBQZoWrfAwz/DW4+; SESSDATA=1e24b38b%2C1804253507%2Cf672b%2A91CjAUqqKS3z2e4AH5TS9uDdYYf6vG9JASN4RU1rUWFbUdRPdHLzuuoWmkEQJrJooBmuISVjdCYnp6SDFLQm9OUXhLUWItdmNtTW1hUFNBMGhyZXVYUkJTZmdBZ0xzODh4MldsanR6Umk5ZVhNRXdXWmVXX3pHVEs4Q1R6cHF1QTJkUzdBZVZielBnIIEC; bili_jct=9b35e918048d66e68adcdbd8227a3fa3; DedeUserID=275303303; DedeUserID__ckMd5=4bc1444d2336d7ad; sid=5mi29af6; b_lsid=727C5E8D_1A076EB08C6",
+    },
+    "bili_refresh_api_url": {
+        "type": "text", "label": "B站刷新接口", "group": "凭证", "advanced": True,
+        "path": "bili_refresh_api_url",
+        "help": "外部「B站 Cookie 刷新」接口（内置刷新失败时回退用）；可填闲鱼或自建 Cloudflare Worker，留空用默认地址",
+        "default": "https://apii.xianyuw.cn/api/v1/bili-cookie-refresh",
+    },
+    "bili_refresh_api_key": {
+        "type": "password", "label": "B站刷新密钥", "group": "凭证", "advanced": True,
+        "path": "bili_refresh_api_key",
+        "help": "外部刷新接口的 API Key（闲鱼与「同人语音密钥」是同一个 token；自建 Worker 可自定义）；留空则不用外部接口",
+        "default": "",
     },
 
     # ---------------- 历史遗留/核心兼容键（均未被使用或仅核心识别）----------------
@@ -252,6 +270,7 @@ import random
 import re
 import sys
 import threading
+import time as _time
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from utils.api import send_message
@@ -274,6 +293,7 @@ DEFAULT_CONFIG = {
     "show_source": True,
     # 新解析核心（astrbot_plugin_parser 复刻版）参数
     "browser_timeout": 60,            # 下载超时（秒）
+    "download_sock_read": 30,         # 读超时（秒）：起步/中途卡死快速重试
     "parse_timeout": 900,             # 解析+下载+合并+发送 的总时长上限（秒）
     "download_timeout": 900,          # 单次下载超时（秒）；核心别名，本键优先
     "download_parallel": 8,           # 分段下载并发段数（1=单连接）
@@ -293,6 +313,9 @@ DEFAULT_CONFIG = {
     "bili_video_quality": "P_720P",   # B站画质：P_360P/P_480P/P_720P/P_1080P
     "bili_video_codec": "AVC",        # B站编码：AVC/HEVC/AV1
     "bili_cookie": "",                # B站Cookie(含SESSDATA，绕过412风控)
+    # B站 Cookie 自动刷新：内置 bilibili-api 优先，失败回退外部接口（闲鱼/自建 Worker）
+    "bili_refresh_api_url": "https://apii.xianyuw.cn/api/v1/bili-cookie-refresh",
+    "bili_refresh_api_key": "",       # 留空=不用外部接口
     # 开始解析的表情回应（QQ 长按消息 → 回应表情）：告诉用户"已经在解析了"
     "react_on_start": True,           # 触发解析时先给触发消息回一个表情
     "react_emoji_ids": [              # 表情池：每次从里面**随机抽一个**（QQ表情ID）
@@ -529,7 +552,9 @@ def on_parse_start(event):
     if not cfg("react_on_start", True):
         return
     mid = (event or {}).get("message_id")
-    if mid:
+    # 官方接入的消息 id 是 "ROBOT1.0_..." 这种字符串，NapCat 的 set_msg_emoji_like 只认数字 id；
+    # 不过滤的话每次命中都会在日志里抛 int() 异常（2026-12-01 日志里成片出现）。
+    if mid and str(mid).isdigit():
         react_to_message(mid)          # 从表情池随机抽一个
 
 
@@ -687,12 +712,241 @@ def is_privileged(user_id):
     return is_master(user_id) or is_admin(user_id)
 
 
+def _cmd_watch(event, raw, kw=None):
+    """卡片「在线观看」按钮 → 发送缓存里的视频（点一次发一次，不点不发）。"""
+    m = re.search(r"看视频\s+([A-Za-z0-9_-]{4,})", str(raw or ""))
+    token = m.group(1) if m else ""
+    try:
+        from video_parser_core.pending import (get as _get_pending, TTL as _ttl,
+                                               meta as _pending_meta)
+        item = _get_pending(token, group_id=str(event.get("group_id") or ""))
+    except Exception as e:
+        vlog("error", f"取待发送视频失败: {e}")
+        item = None
+        _ttl = 600
+        _pending_meta = None
+    if not item:
+        # 排错用：token 是"从没登记过"还是"登记过但已过期"，日志里要能区分
+        info = {}
+        try:
+            info = _pending_meta(token) if _pending_meta else {}
+        except Exception:
+            info = {}
+        vlog("info", f"看视频 token={token} 取不到：{info}")
+        send_message(event, f"视频已过期（{max(1, int(_ttl) // 60)} 分钟内有效），请重新发送链接")
+        return True
+    # 卡片发出时视频可能还在后台下载（卡片不再等下载）：还没就绪就提示再点一次
+    if not (item.get("paths") or []):
+        send_message(event, "视频还在下载中，稍等几秒后再点一次「在线观看」")
+        return True
+    # 群里只有官方机器人时（NapCat 不在群里），按官方富媒体限制降级：
+    #   ≤30MB  → 官方发视频
+    #   ≤200MB → 官方当「文件」发（超软限官方会把视频降级成文件，我们主动这么发）
+    #   >200MB → 只发一个链接（硬限，官方发不了；NapCat 不在群也没法发）
+    # NapCat 在群里时照旧优先 NapCat（本地直发，无大小限制）。
+    paths = [str(p) for p in (item.get("paths") or []) if p]
+    gid = str(event.get("group_id") or item.get("group") or "")
+    total = 0
+    for hp in paths:
+        try:
+            total += os.path.getsize(hp)
+        except Exception:
+            pass
+    official_only = not _napcat_in_group(gid)
+    link = str(item.get("url") or "")
+    SOFT, HARD = 30 << 20, 200 << 20
+
+    def _send_video(segs):
+        try:
+            return bool(send_message(event, segs))
+        except Exception as e:
+            vlog("error", f"发送待看视频失败: {e}")
+            return False
+
+    sent = False
+    if paths and total <= SOFT:
+        sent = _send_video([{"type": "video", "data": {"file": _container_path(paths[0])}}])
+    elif not official_only and paths:
+        sent = _send_video([{"type": "video", "data": {"file": _container_path(p)}} for p in paths])
+        if not sent and total <= HARD:
+            sent = _send_file(gid, paths)
+    elif paths and total <= HARD:
+        vlog("info", f"官方单通道：视频 {total/1048576:.1f}MB 超过 30MB，按文件发送")
+        sent = _send_file(gid, paths)
+    if not sent and link:
+        send_message(event, f"视频过大（{total/1048576:.1f}MB），只发链接：{link}")
+        sent = True
+    if not sent:
+        send_message(event, "视频发送失败，请重新发送链接")
+    return True
+
+
+def _container_path(host_path):
+    """宿主机路径 → NapCat 容器内路径（NapCat 在容器里读文件要用这个）"""
+    try:
+        from plugins.parser_bridge import host_to_container
+        return host_to_container(host_path) or host_path
+    except Exception:
+        return host_path
+
+
+def _send_file(gid, paths):
+    """把视频当「文件」发（官方 file_type=4，软限 200MB）"""
+    ok = False
+    for p in paths:
+        seg = {"type": "file",
+               "data": {"file": p, "name": os.path.basename(p) or "video.mp4"}}
+        try:
+            ok = bool(send_message({"message_type": "group",
+                                    "group_id": int(gid)}, [seg])) or ok
+        except Exception as e:
+            vlog("error", f"按文件发送失败: {e}")
+    return ok
+
+
+def _napcat_in_group(gid):
+    """NapCat 账号是否在这个群里。
+
+    优先读 `data/group_membership.json`（由 NapCat transport 每 5 分钟同步、官方退群事件也写），
+    不再每次点击都去请求 get_group_list；文件缺失/过期才兜底查一次并写回。
+    """
+    gid = str(gid or "")
+    if not gid:
+        return False
+    try:
+        from utils.group_state import napcat_in_group
+        cached = napcat_in_group(gid)          # 15 分钟内有效；未知返回 None
+        if cached is not None:
+            return bool(cached)
+    except Exception:
+        pass
+    now = time.time()
+    cache = _napcat_group_cache
+    if cache["ts"] and now - cache["ts"] < 60:
+        return gid in cache["ids"]
+    ids = set()
+    try:
+        import requests
+        from utils.config import get_config
+        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
+        token = get_config("ACCESS_TOKEN", "")
+        r = requests.post(f"{base}/get_group_list",
+                          params={"access_token": token} if token else {}, json={}, timeout=6)
+        d = r.json() if r.status_code == 200 else {}
+        if d.get("status") == "ok":
+            ids = {str(g.get("group_id")) for g in (d.get("data") or []) if g.get("group_id")}
+    except Exception as e:
+        vlog("debug", f"取 NapCat 群列表失败（按官方单通道处理）：{e}")
+    cache["ts"] = time.time()
+    cache["ids"] = ids
+    if ids:
+        try:
+            from utils.group_state import set_napcat
+            set_napcat(gid, gid in ids)
+        except Exception:
+            pass
+    return gid in ids
+
+
+_napcat_group_cache = {"ts": 0.0, "ids": set()}
+
+
+# ---------------- 按钮回调（官方「回调按钮」type=1） ----------------
+def _napcat_post(action, params):
+    """直接走 NapCat HTTP（按钮回调没有 OneBot 事件，不能走 send_message 的投递器）。"""
+    try:
+        import requests
+        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
+        token = get_config("ACCESS_TOKEN", "")
+        r = requests.post(f"{base}/{action}", params={"access_token": token} if token else {},
+                          json=params, timeout=20)
+        d = r.json() if r.status_code == 200 else {}
+        return d.get("status") == "ok"
+    except Exception as e:
+        vlog("error", f"NapCat {action} 失败: {e}")
+        return False
+
+
+def _napcat_group(gid):
+    gid = str(gid or "")
+    return int(gid) if gid.isdigit() else gid
+
+
+def _send_video_to_group(gid, host_path):
+    path = host_path
+    try:
+        from plugins.parser_bridge import host_to_container
+        path = host_to_container(host_path) or host_path
+    except Exception:
+        pass
+    return _napcat_post("send_group_msg",
+                        {"group_id": _napcat_group(gid),
+                         "message": [{"type": "video", "data": {"file": path}}]})
+
+
+def on_button_callback(payload):
+    """官方按钮回调：watch:<token> 发视频；ping 回一条测试消息。
+
+    由 utils.api.dispatch_interaction 调用（平台侧已先 ack，用户端不会一直转圈）。
+    """
+    data = str((payload or {}).get("data") or "").strip()
+    gid = str((payload or {}).get("group_id") or "")
+    m = re.match(r"^watch:([A-Za-z0-9_-]{4,})", data)
+    if not m:
+        if data in ("ping", "watch:ping", "test"):
+            if gid:
+                _napcat_post("send_group_msg",
+                             {"group_id": _napcat_group(gid),
+                              "message": "✅ 按钮回调已收到（测试消息）"})
+            vlog("info", f"按钮回调测试: data={data!r} group={gid}")
+            return True
+        return False
+    token = m.group(1)
+    try:
+        from video_parser_core.pending import get as _get_pending, TTL as _ttl
+        item = _get_pending(token)
+    except Exception as e:
+        vlog("error", f"按钮回调取视频失败: {e}")
+        item, _ttl = None, 600
+    if not item:
+        if gid:
+            _napcat_post("send_group_msg",
+                         {"group_id": _napcat_group(gid),
+                          "message": f"视频已过期（{max(1, int(_ttl) // 60)} 分钟内有效），请重新发送链接"})
+        return True
+    ok = False
+    for host_path in item.get("paths") or []:
+        if _send_video_to_group(gid, host_path):
+            ok = True
+    vlog("info", f"按钮回调发视频 token={token} group={gid} {'成功' if ok else '失败'}")
+    return True
+
+
+try:
+    from utils.api import register_interaction_handler as _reg_interaction
+    _reg_interaction(on_button_callback)
+except Exception as _e:      # 老核心没有这个钩子时安静跳过
+    vlog("debug", f"注册按钮回调失败（忽略）：{_e}")
+
+
 def handle(event):
     if event.get("post_type") != "message":
         return False
 
     raw = event.get("raw_message", "").strip()
     uid = event.get("user_id", 0)
+
+    # 卡片按钮「在线观看」：优先于所有开关，由普通机器人补发视频。
+    # 按钮会自动 @机器人，raw 可能是「@依星 看视频 xxx」，不能用 startswith。
+    # 只有双接入实例才会发卡片（也就才会有「看视频 <token>」），单源实例直接不处理。
+    if re.search(r"看视频\s+[A-Za-z0-9_-]{4,}", raw):
+        try:
+            from utils.api import has_send_router
+            if not has_send_router():
+                return False
+        except Exception:
+            return False
+        return _cmd_watch(event, raw)
 
     # 特权指令（开关/清缓存：主人 + 管理员；B站登录在 handler 里另限主人）
     if registry.dispatch(event, raw, is_privileged(uid), master_cmds_only=True):
@@ -708,23 +962,41 @@ def handle(event):
     if not raw:
         return False
 
-    # 表情回应由解析核心在"确认命中受支持链接"后回调触发（见 on_parse_start），
-    # 这里只负责走解析流程。
-    # 新解析核心：匹配链接并解析发送（16 平台，含 B站卡片/动态/专栏）
+    # 先做一次**快速匹配**（不初始化解析核心、不下载）：命中才把消息交给后台线程。
+    # 以前这里是同步等解析完成（download+ffmpeg+发送，最长 parse_timeout=900s），
+    # 事件线程被卡住，解析期间收到的其它消息（包括「看视频」的回复）会拖到几分钟后才处理
+    # （2026-12-01 实测：04:17:20 点的按钮，04:19:23 才回）。
     try:
-        from plugins.parser_bridge import handle_parse, configure_react
-        configure_react(on_parse_start)      # 每次拿到新配置/新实例都重新注入
-        result = handle_parse(event)
-        # 2=成功(已发送) 1=未匹配链接 0=解析失败
-        if result == 2:
-            return True
-        if result == 0:
-            vlog("warn", "解析失败")
-            send_message(event, "⚠️ 视频解析失败，请稍后再试")
-            return True
-        # result == 1：不是受支持的链接 → 从没回过表情，无需处理
+        from plugins.parser_bridge import matches_supported_link, handle_parse, configure_react
     except Exception as _e:
-        vlog("error", f"解析核心异常: {_e}")
+        vlog("error", f"解析核心不可用: {_e}")
+        return False
+    hit = matches_supported_link(raw)
+    if hit is False:
+        return False
+    if hit is None:
+        # 匹配器自己出错（极少见）：退回旧的同步路径，行为与以前一致
+        try:
+            configure_react(on_parse_start)
+            return handle_parse(event) in (1, 2) or False
+        except Exception as _e:
+            vlog("error", f"解析核心异常: {_e}")
+            return False
 
-    # 未匹配到支持的链接
-    return False
+    def _parse_async(ev):
+        t0 = _time.time()
+        try:
+            configure_react(on_parse_start)   # 每次重新注入（配置/实例可能变）
+            result = handle_parse(ev)
+            # 2=成功(已发送) 1=未匹配 0=解析失败
+            vlog("info", f"解析流程结束：result={result} 用时 {_time.time() - t0:.1f}s"
+                         f"（含下载+合并+发送）")
+            if result == 0:
+                vlog("warn", "解析失败")
+                send_message(ev, "⚠️ 视频解析失败，请稍后再试")
+        except Exception as _e:
+            vlog("error", f"解析核心异常: {_e}")
+
+    threading.Thread(target=_parse_async, args=(event,), daemon=True,
+                     name="video-parse").start()
+    return True

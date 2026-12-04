@@ -244,7 +244,10 @@ class DouyinParser(BaseParser):
         if video_data.video:
             cover_url = video_data.cover_url
             duration = video_data.video.duration if video_data.video else 0
-            logger.debug(f"[抖音] 检测到视频内容，时长: {duration}秒")
+            # 抖音接口的 duration 是毫秒；核心按秒显示（否则 14 秒会变成 233:20）
+            if duration > 0:
+                duration = duration / 1000.0
+            logger.debug(f"[抖音] 检测到视频内容，时长: {duration:.1f}秒")
             # duration=0 的 video 是图文背景音乐/占位（audio/mp4），
             # 作为视频发送会变成「不到一秒的视频」，跳过
             if duration <= 0:

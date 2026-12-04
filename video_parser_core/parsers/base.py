@@ -254,7 +254,7 @@ class BaseParser:
                 url_or_task, headers=headers or self.headers, proxy=self.proxy
             )
 
-        return VideoContent(url_or_task, cover_task, duration)
+        return VideoContent(url_or_task, cover_task, duration, cover_url)
 
     def create_video_content_by_task(
         self,

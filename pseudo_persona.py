@@ -20,23 +20,24 @@ __plugin_author__ = "NapCat-WordLibBot"
 # ============================================================================
 
 __config_schema__ = {
-    "chat_mode": {
-        "type": "select", "label": "对话模式", "group": "常用",
-        "path": "chat_mode",
-        "options": [{"value": "normal", "label": "普通模式（只认 @ 与唤醒词）"},
-                    {"value": "pseudo", "label": "伪人模式（普通模式 + 被回复触发 + 随机接话）"}],
-        "help": "**这是全局默认**：私聊生效，没单独设置过的群也用它。每个群可以单独设（「群聊管理」的 AI 对话模式开关，"
-                "或群里发「开启伪人模式 / 关闭伪人模式」），群设置优先。普通模式：只认 @ 与唤醒词；"
-                "伪人模式：额外允许「被回复」「随机接话」「续接窗口（刚回过的人接着说）」。只影响触发与提示词，不影响表情包/语音能力",
-        "default": "normal",
+    "providers": {
+        "type": "object_list", "label": "运营商预设", "group": "模型管理",
+        "item_fields": {
+            "name": {"type": "text", "label": "名称", "required": True,
+                     "placeholder": "智谱 GLM（模型行里按名称选预设）"},
+            "kind": {"type": "select", "label": "类型", "default": "",
+                     "options": [{"value": "", "label": "通用 OpenAI 兼容"},
+                                 {"value": "glm", "label": "智谱 GLM"},
+                                 {"value": "deepseek", "label": "DeepSeek"},
+                                 {"value": "gemini", "label": "Google Gemini（原生）"}]},
+            "url": {"type": "text", "label": "调用地址", "placeholder": "https://xxx.com/v1"},
+            "key": {"type": "password", "label": "API 密钥"},
+            "id": {"type": "text", "label": "id", "hidden": True},
+        },
+        "help": "每个运营商只填一次地址和密钥；模型库的「运营商预设」选它即可继承，"
+                "模型行自己的地址/密钥留空。类型选 Google Gemini 会自动走原生协议。",
+        "default": [],
     },
-    "enabled": {
-        "type": "bool", "label": "插件总开关", "group": "常用",
-        "path": "enabled",
-        "help": "全局总开关，关闭后群聊/私聊都不再回复（分群开关见「群组管理」）",
-        "default": True,
-    },
-    # ---------------- 模型库（2026-11-03：任意条模型记录，替代原来写死的 glm/gemini 两槽位）----------------
     "models": {
         "type": "object_list", "label": "模型库", "group": "模型管理",
         "test_action": "model_test",
@@ -44,18 +45,38 @@ __config_schema__ = {
             "name": {"type": "text", "label": "显示名", "required": True,
                      "placeholder": "GLM（群里用「切换模型 GLM」切到它）"},
             "model": {"type": "text", "label": "调用名称", "placeholder": "gpt-4o / gemini-2.5-flash"},
+            "preset": {"type": "select", "label": "运营商预设", "options_from": "providers", "default": ""},
+            "provider": {"type": "select", "label": "运营商（直连用）", "default": "",
+                         "options": [{"value": "", "label": "通用 OpenAI 兼容（中转/自建）"},
+                                     {"value": "glm", "label": "智谱 GLM（官方）"},
+                                     {"value": "deepseek", "label": "DeepSeek（官方）"},
+                                     {"value": "gemini", "label": "Google Gemini（官方原生）"}]},
+            "thinking": {"type": "select", "label": "思考等级", "default": "",
+                         "options": [{"value": "", "label": "默认（不指定）"},
+                                     {"value": "off", "label": "关闭"},
+                                     {"value": "low", "label": "最低"},
+                                     {"value": "medium", "label": "中等"},
+                                     {"value": "high", "label": "高"},
+                                     {"value": "max", "label": "最高"}]},
             "url": {"type": "text", "label": "调用地址",
-                    "placeholder": "https://xxx.com/v1 （自动补 /chat/completions）"},
+                    "placeholder": "https://xxx.com/v1（选了运营商预设可留空）"},
             "key": {"type": "password", "label": "API 密钥"},
             "vision": {"type": "bool", "label": "识图"},
             "enabled": {"type": "bool", "label": "启用"},
-            # 不占版面的隐藏字段：id 是主键（面板保存时原样带回），protocol 保留给将来多协议
+            # 不占版面的隐藏字段：id 是主键（面板保存时原样带回），protocol 决定协议
+            # thinking_budget 只对 protocol=gemini（官方原生）生效：0=关闭思考，空=默认
             "id": {"type": "text", "label": "id", "hidden": True},
             "protocol": {"type": "text", "label": "protocol", "hidden": True, "default": "openai"},
+            "thinking_budget": {"type": "text", "label": "思考预算", "hidden": True, "default": ""},
+            # reasoning_effort：OpenAI 协议通用（GLM 用 low/high/max；空=不传）
+            "reasoning_effort": {"type": "text", "label": "思考强度", "hidden": True, "default": ""},
         },
         "help": "每行一条模型：显示名唯一（群内用「切换模型 <显示名>」）；调用地址填到 /v1 即可，"
                 "自动补 /chat/completions，填完整地址也认；顺序＝失败时的尝试顺序；" 
-                "「识图」不勾的模型不会收到带图片的消息；行尾「测试」会发一条最小请求验证。",
+                "「识图」不勾的模型不会收到带图片的消息；行尾「测试」会发一条最小请求验证。"
+                "运营商决定协议与思考参数：Google Gemini 走官方原生接口，其余走 OpenAI 兼容；"
+                "思考等级按运营商换算——Gemini 可真正关闭，智谱 GLM 不支持关闭（选「关闭」按最低档执行），"
+                "DeepSeek 用 none 关闭。",
         "default": [],
     },
     "current_model": {
@@ -73,6 +94,52 @@ __config_schema__ = {
         "default": 120,
     },
 
+    "chat_mode": {
+        "type": "select", "label": "对话模式", "group": "常用",
+        "path": "chat_mode",
+        "options": [{"value": "normal", "label": "普通模式（只认 @ 与唤醒词）"},
+                    {"value": "pseudo", "label": "伪人模式（普通模式 + 被回复触发 + 随机接话）"}],
+        "help": "**这是全局默认**：私聊生效，没单独设置过的群也用它。每个群可以单独设（「群聊管理」的 AI 对话模式开关，"
+                "或群里发「开启伪人模式 / 关闭伪人模式」），群设置优先。普通模式：只认 @ 与唤醒词；"
+                "伪人模式：额外允许「被回复」「随机接话」「续接窗口（刚回过的人接着说）」。只影响触发与提示词，不影响表情包/语音能力",
+        "default": "normal",
+    },
+    "enabled": {
+        "type": "bool", "label": "插件总开关", "group": "常用",
+        "path": "enabled",
+        "help": "全局总开关，关闭后群聊/私聊都不再回复（分群开关见「群组管理」）",
+        "default": True,
+    },
+    "command_whitelist": {
+        "type": "list", "item_type": "text", "label": "指令白名单（追加）", "group": "常用",
+        "path": "command_whitelist",
+        "help": "这些词开头的消息不交给 AI，放行给对应插件。默认已自动包含词库/结婚/JM/视频解析/"
+                "#状态/绑定 等已知指令（从各插件配置文件实时读取），这里只填额外要放行的词",
+        "default": [],
+    },
+    # ---------------- 联网搜索 ----------------
+    "web_search_enabled": {
+        "type": "bool", "label": "联网搜索", "group": "联网搜索",
+        "path": "web_search_enabled",
+        "help": "开启后 AI 在需要时自动联网搜索再作答。优先走 DeepSeek 官方服务端搜索"
+                "（模型运营商=DeepSeek 时）；其他模型或官方不支持时回落到本地 SearXNG 搜索。"
+                "是否搜索由模型自己判断，普通闲聊不会触发。",
+        "default": False,
+    },
+    "web_search_base_url": {
+        "type": "text", "label": "本地搜索地址（SearXNG）", "group": "联网搜索",
+        "path": "web_search_base_url",
+        "placeholder": "http://127.0.0.1:8888/search",
+        "help": "本地联网搜索后端的 SearXNG JSON API 地址（/search 端点）。留空用默认。",
+        "default": "http://127.0.0.1:8888/search",
+    },
+    "web_search_max_rounds": {
+        "type": "number", "label": "本地搜索最大轮数", "group": "联网搜索",
+        "path": "web_search_max_rounds", "min": 1, "max": 8, "step": 1, "unit": "轮",
+        "help": "本地 function 工具循环的最大轮数（防止模型反复搜索烧 token）。"
+                "DeepSeek 官方服务端搜索不受此限制。",
+        "default": 3,
+    },
     # ---------------- 参数 ----------------
     "reply_probability": {
         "type": "number", "label": "回复概率", "group": "普通模式",
@@ -408,7 +475,7 @@ __config_schema__ = {
     "tts_enabled": {
         "type": "bool", "label": "启用语音", "group": "语音",
         "path": "tts_enabled",
-        "help": "开启后 AI 可用 [语音](内容) 发语音；本机 piper 合成 wav → NapCat 自动转 silk",
+        "help": "开启后 AI 可用 [语音](内容) 发语音；可用 edge/piper 本地合成，或「同人语音 API」（较慢，十几秒~两分钟）",
         "default": True,
     },
     "tts_backend": {
@@ -416,9 +483,69 @@ __config_schema__ = {
         "path": "tts_backend",
         "options": [{"value": "auto", "label": "自动（优先 edge，失败回退 piper）"},
                     {"value": "edge", "label": "edge 在线（最像真人，需联网）"},
-                    {"value": "piper", "label": "piper 本地（离线，音色偏播音）"}],
-        "help": "edge 用微软 Edge 的免费神经音色，无需 key；piper 完全离线、CPU 合成",
+                    {"value": "piper", "label": "piper 本地（离线，音色偏播音）"},
+                    {"value": "doujin", "label": "同人语音 API（角色音色，慢）"}],
+        "help": "edge 用微软 Edge 的免费神经音色，无需 key；piper 完全离线、CPU 合成；"
+                "doujin 走咸鱼「AI 同人语音合成」API（异步任务，单条十几秒到两分钟，失败率较高）",
         "default": "auto",
+    },
+    "tts_doujin_url": {
+        "type": "text", "label": "同人语音接口", "group": "语音", "advanced": True,
+        "path": "tts_doujin_url",
+        "help": "咸鱼「AI 同人语音合成」接口：POST 建任务 → 轮询 task_id → 下载音频",
+        "default": "https://apii.xianyuw.cn/api/v1/doujin-ai-voice",
+    },
+    "tts_doujin_key": {
+        "type": "password", "label": "同人语音密钥", "group": "语音",
+        "path": "tts_doujin_key",
+        "help": "请求头 Authorization: Bearer <密钥>；限速约 10 次/分",
+        "default": "",
+    },
+    "tts_doujin_voice": {
+        "type": "select", "label": "同人语音音色", "group": "语音",
+        "path": "tts_doujin_voice",
+        "options": [{"value": "东雪莲", "label": "东雪莲"},
+                    {"value": "阿梓", "label": "阿梓"},
+                    {"value": "嘉然", "label": "嘉然"},
+                    {"value": "乃琳", "label": "乃琳"},
+                    {"value": "科比", "label": "科比"},
+                    {"value": "冰糖", "label": "冰糖"},
+                    {"value": "蔡徐坤", "label": "蔡徐坤"},
+                    {"value": "电棍otto", "label": "电棍otto"},
+                    {"value": "丁真", "label": "丁真"},
+                    {"value": "雷军", "label": "雷军"},
+                    {"value": "兰音", "label": "兰音"},
+                    {"value": "尼奈", "label": "尼奈"},
+                    {"value": "七海", "label": "七海"}],
+        "help": "接口内置的同人角色音色（点音色名可复制；具体音质以接口为准）",
+        "default": "东雪莲",
+    },
+    "tts_doujin_model": {
+        "type": "select", "label": "同人语音模型", "group": "语音", "advanced": True,
+        "path": "tts_doujin_model",
+        "options": [{"value": "", "label": "不指定（接口默认 voxcpm2）"},
+                    {"value": "voxcpm2", "label": "voxcpm2"},
+                    {"value": "fun-cosyvoice3-0.5b", "label": "fun-cosyvoice3-0.5b"}],
+        "help": "留空用接口默认；两个模型都实测过，cosyvoice 音色略有不同",
+        "default": "",
+    },
+    "tts_doujin_prompt": {
+        "type": "text", "label": "同人语音风格描述", "group": "语音", "advanced": True,
+        "path": "tts_doujin_prompt",
+        "help": "可选，自然语言控制，如「请用广东话表达」；留空即默认发音",
+        "default": "",
+    },
+    "tts_doujin_poll_sec": {
+        "type": "number", "label": "任务轮询间隔", "group": "语音", "advanced": True,
+        "path": "tts_doujin_poll_sec", "min": 5, "max": 30, "step": 1, "unit": "秒",
+        "help": "接口限速 10 次/分 → 建议 ≥7 秒（含创建任务的那一次）",
+        "default": 7,
+    },
+    "tts_doujin_timeout": {
+        "type": "number", "label": "同人语音总超时", "group": "语音", "advanced": True,
+        "path": "tts_doujin_timeout", "min": 30, "max": 300, "step": 10, "unit": "秒",
+        "help": "从建任务到拿到音频的上限；超时后回退（auto 模式会试下一个后端）",
+        "default": 150,
     },
     "tts_voice": {
         "type": "text", "label": "edge 音色", "group": "语音",
@@ -470,6 +597,38 @@ __config_schema__ = {
         "help": "同一会话两次发表情的最小间隔，避免连着刷表情；0=不限制",
         "default": 30,
     },
+    "sticker_autocollect": {
+        "type": "bool", "label": "自动收集表情", "group": "表情包",
+        "path": "sticker_autocollect",
+        "help": "开启后，AI 看过的图会先由模型判断能否当表情包：能的话压缩后存进本地表情库（只放现有标签）。"
+                "默认关闭——会占用磁盘，也可能把别人发的图收进来。",
+        "default": False,
+    },
+    "sticker_autocollect_max_per_msg": {
+        "type": "number", "label": "每条消息最多收集", "group": "表情包", "advanced": True,
+        "path": "sticker_autocollect_max_per_msg", "min": 1, "max": 5, "step": 1, "unit": "张",
+        "help": "一条消息带多张图时最多尝试几张（避免一组图把额度刷满）",
+        "default": 2,
+    },
+    "sticker_autocollect_max_per_tag": {
+        "type": "number", "label": "每标签收集上限", "group": "表情包", "advanced": True,
+        "path": "sticker_autocollect_max_per_tag", "min": 20, "max": 500, "step": 10, "unit": "张",
+        "help": "单个标签里「自动收集」的张数上限（手动放的图不计入）",
+        "default": 60,
+    },
+    "sticker_autocollect_new_tag": {
+        "type": "bool", "label": "允许新建标签", "group": "表情包",
+        "path": "sticker_autocollect_new_tag",
+        "help": "现有标签都不合适时，允许模型新建一个 1~4 字的标签（如「感动」「阴阳怪气」）。"
+                "关掉则只能往现有标签里收；开着标签会变多，用下面的上限兜底。",
+        "default": True,
+    },
+    "sticker_autocollect_max_tags": {
+        "type": "number", "label": "标签总数上限", "group": "表情包", "advanced": True,
+        "path": "sticker_autocollect_max_tags", "min": 5, "max": 200, "step": 5, "unit": "个",
+        "help": "自动新建标签的总数上限（超过就只往现有标签里收）；手动建的标签也算在内",
+        "default": 40,
+    },
 
     # ---------------- 消息行为 ----------------
     "auto_recall_pseudo": {
@@ -518,6 +677,8 @@ except Exception:
 import random
 import requests
 import base64
+import hashlib
+import io
 import threading
 from utils.api import send_message, ws_send, ws_delete_msg
 from utils.config import get_config, get_bot_name
@@ -609,21 +770,30 @@ def _sticker_pick(tag, session_key):
 
 
 def _tts_available():
-    """本地 TTS 是否可用：开关 + 解释器 + 模型 + worker 脚本都在"""
+    """TTS 是否可用：开关 + 对应后端的依赖
+
+    piper 要解释器/模型/worker；doujin 要接口地址/密钥/音色（不依赖本地 piper）。
+    """
     if not CONFIG.get("tts_enabled", True):
         return False
+    if _tts_backends() == ["doujin"]:
+        return bool((CONFIG.get("tts_doujin_url") or "").strip()
+                    and (CONFIG.get("tts_doujin_key") or "").strip()
+                    and (CONFIG.get("tts_doujin_voice") or "").strip())
     m = (CONFIG.get("tts_model") or "").strip()
     py = (CONFIG.get("tts_python") or "").strip()
     return bool(m and py and os.path.isfile(m) and os.path.isfile(py) and os.path.isfile(_TTS_WORKER))
 
 
 def _tts_backends():
-    """按配置给出尝试顺序：auto → [edge, piper]；指定则只有一个"""
+    """按配置给出尝试顺序：auto → [edge, piper]；指定则只有一个（doujin=同人语音 API）"""
     b = (CONFIG.get("tts_backend") or "auto").strip().lower()
     if b == "edge":
         return ["edge"]
     if b == "piper":
         return ["piper"]
+    if b in ("doujin", "api", "doujin_api"):
+        return ["doujin"]
     return ["edge", "piper"]
 
 
@@ -644,6 +814,20 @@ def _tts_synth(text):
             f.write(text)
         err = "未知错误"
         for backend in _tts_backends():
+            if backend == "doujin":
+                _t0 = time.time()
+                out, derr = _tts_doujin_synth(text)
+                if out:
+                    try:
+                        os.remove(txt)
+                    except Exception:
+                        pass
+                    print(f"[AI对话] 语音合成(doujin): {len(text)}字 {time.time()-_t0:.1f}s "
+                          f"-> {os.path.getsize(out)//1024}KB")
+                    return out, None
+                err = derr or "未知错误"
+                print(f"[AI对话] TTS doujin 失败，试下一个: {err}")
+                continue
             out = os.path.join(_TTS_TMP, f"tts_{int(time.time()*1000)}_{random.randint(1000,9999)}"
                                            + (".mp3" if backend == "edge" else ".wav"))
             args = [CONFIG.get("tts_python"), _TTS_WORKER, "--backend", backend,
@@ -677,6 +861,95 @@ def _tts_synth(text):
         return None, err
     except Exception as e:
         return None, f"{type(e).__name__}: {e}"
+
+
+# ============ 语音：同人 AI 语音 API（异步任务：创建 → 轮询 → 下载）============
+# 接口形态（咸鱼 apii.xianyuw.cn/api/v1/doujin-ai-voice）：
+#   POST {text, voice[, model][, prompt]} → {code:202, data:{task_id, status:"pending"}}
+#   POST {task_id} → code 202 processing（带 progress）/ 200 completed（result.audio_url）/ code 500 failed
+# 限速约 10 次/分 → 这里主动放慢每次请求（_TTS_DOUJIN_MIN_GAP），避免把额度打爆。
+_TTS_DOUJIN_LAST = [0.0]        # 上次请求时间戳（模块级，三个会话共用）
+_TTS_DOUJIN_MIN_GAP = 6.6       # 单次请求最小间隔（秒）；≈9 次/分，给限速留余量
+
+
+def _doujin_call(url, key, payload, timeout=45):
+    """调一次接口（带全局限速）。返回 (http_code, dict)"""
+    import requests
+    gap = _TTS_DOUJIN_MIN_GAP - (time.time() - _TTS_DOUJIN_LAST[0])
+    if gap > 0:
+        time.sleep(gap)          # 主动排队：宁可慢，也不要 429 把整个后端废掉
+    _TTS_DOUJIN_LAST[0] = time.time()
+    r = requests.post(url, json=payload, timeout=timeout,
+                      headers={"Content-Type": "application/json",
+                               "Authorization": f"Bearer {key}"})
+    try:
+        return r.status_code, r.json()
+    except Exception:
+        return r.status_code, {"raw": (r.text or "")[:200]}
+
+
+def _tts_doujin_synth(text):
+    """同人语音 API 合成：建任务 → 轮询 → 下载音频。返回 (音频路径, 错误)"""
+    import requests
+    url = (CONFIG.get("tts_doujin_url") or "").strip()
+    key = (CONFIG.get("tts_doujin_key") or "").strip()
+    voice = (CONFIG.get("tts_doujin_voice") or "").strip()
+    if not url:
+        return None, "同人语音未配置接口地址"
+    if not key:
+        return None, "同人语音未配置密钥"
+    if not voice:
+        return None, "同人语音未配置音色"
+    model = (CONFIG.get("tts_doujin_model") or "").strip()
+    prompt = (CONFIG.get("tts_doujin_prompt") or "").strip()
+    poll = max(5, int(CONFIG.get("tts_doujin_poll_sec", 7) or 7))
+    total = max(30, int(CONFIG.get("tts_doujin_timeout", 150) or 150))
+
+    payload = {"text": text, "voice": voice}
+    if model:
+        payload["model"] = model
+    if prompt:
+        payload["prompt"] = prompt
+    try:
+        code, d = _doujin_call(url, key, payload)
+    except Exception as e:
+        return None, f"建任务异常 {type(e).__name__}"
+    # 注意：建任务成功返回的是 HTTP 202（body 里 code 也是 202），别当失败
+    if code not in (200, 202) or not isinstance(d, dict):
+        return None, f"建任务失败 HTTP {code} {str(d)[:80]}"
+    tid = (d.get("data") or {}).get("task_id")
+    if not tid:
+        return None, f"没有 task_id：{d.get('msg') or str(d)[:80]}"
+
+    t0 = time.time()
+    while time.time() - t0 < total:
+        time.sleep(poll)
+        try:
+            code, d = _doujin_call(url, key, {"task_id": tid})
+        except Exception as e:
+            return None, f"轮询异常 {type(e).__name__}"
+        data = d.get("data") or {}
+        status = data.get("status")
+        if status == "completed":
+            audio = (data.get("result") or {}).get("audio_url")
+            if not audio:
+                return None, "任务完成但没有音频地址"
+            try:
+                r = requests.get(audio, timeout=60)
+                ext = os.path.splitext(audio.split("?")[0])[1].lower() or ".mp3"
+                out = os.path.join(_TTS_TMP, f"tts_doujin_{int(time.time()*1000)}_"
+                                              f"{random.randint(1000, 9999)}{ext}")
+                with open(out, "wb") as f:
+                    f.write(r.content or b"")
+                if not os.path.getsize(out):
+                    return None, "下载到空音频"
+                return out, None
+            except Exception as e:
+                return None, f"下载音频失败 {type(e).__name__}"
+        if status == "failed":
+            msg = data.get("msg") or d.get("msg") or "任务失败"
+            return None, str(msg)
+    return None, f"超时（{total}s 未完成）"
 
 
 _TTS_EMOJI_RE = re.compile(
@@ -744,6 +1017,253 @@ def _sticker_segment(path):
     except Exception as e:
         print(f"[AI对话] 表情编码失败: {e}")
         return None
+
+
+# ---------- 表情包自动入库（AI 看过的图 → 模型判定/打标 → 存进本地表情库）----------
+# 只在「AI 真的看过这张图并回了话」之后、由后台线程做，不拖慢回复。
+# 边界：只放**现有标签**（不新建标签，避免标签爆炸）；模型判定不适合就丢；
+# 压成 JPEG（长边 ≤512、≤380KB，对齐 _STICKER_MAX_KB=400 的发送上限）；
+# 按内容 sha1 去重；逐标签限量；动图/破图直接跳过。
+_STICKER_AUTO_LOCK = threading.Lock()
+_STICKER_AUTO_BUSY = [False]
+_STICKER_AUTO_PROMPT = (
+    "你是表情包管理员。判断这张图片是否适合当聊天表情包："
+    "适合=卡通/梗图/表情脸/二次元，能表达情绪；"
+    "不适合=真人照片、聊天截图、以文字为主、广告、二维码、低俗或血腥内容。"
+    "如果适合，**优先**从给定标签里选一个最贴切的；"
+    "如果给定标签都不合适，可以新建一个 1~4 个汉字的标签（只描述情绪/动作/氛围，"
+    "不能是专有名词、不能带标点或编号）。"
+    '只输出一行 JSON：{"ok":true,"tag":"标签","desc":"不超过20字的描述","new":true或false} 或 {"ok":false}。'
+)
+
+
+def _sticker_valid_tag(tag):
+    """新标签合法性：2~6 个字符，只允许汉字/字母/数字（拒绝标点、空格、emoji、编号）"""
+    t = str(tag or "").strip()
+    return bool(re.fullmatch(r"[\u4e00-\u9fa5A-Za-z0-9]{1,6}", t))
+
+
+def _sticker_tag_count():
+    """已有标签数（按目录算，含空目录，避免"删空图但目录还在"导致上限被绕过）"""
+    try:
+        return sum(1 for n in os.listdir(_STICKER_DIR)
+                   if os.path.isdir(os.path.join(_STICKER_DIR, n)) and not n.startswith("."))
+    except Exception:
+        return 0
+
+
+def _sticker_auto_collect_async(images):
+    """后台尝试把 AI 看过的图收进表情库（每消息最多 N 张、同时只跑一个任务）"""
+    try:
+        if not images or not CONFIG.get("sticker_enabled", True):
+            return
+        if not CONFIG.get("sticker_autocollect", False):
+            return
+        limit = int(CONFIG.get("sticker_autocollect_max_per_msg", 2) or 0)
+        if limit <= 0:
+            return
+        if _STICKER_AUTO_BUSY[0]:
+            print("[AI对话] 表情自动入库：上一个任务还在跑，跳过")
+            return
+        todo = [u for u in list(images)[:limit] if u]
+        if not todo:
+            return
+        _STICKER_AUTO_BUSY[0] = True
+
+        def _worker():
+            try:
+                for url in todo:
+                    _sticker_try_ingest(url)
+            except Exception as e:
+                print(f"[AI对话] 表情自动入库异常: {type(e).__name__} {e}")
+            finally:
+                _STICKER_AUTO_BUSY[0] = False
+
+        threading.Thread(target=_worker, daemon=True, name="sticker-auto").start()
+    except Exception as e:
+        print(f"[AI对话] 表情自动入库启动失败: {type(e).__name__}")
+
+
+def _sticker_normalize(raw):
+    """把任意图片压成适合发送的 JPEG；动图/破图/压不下返回 None"""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        if getattr(im, "n_frames", 1) > 1 or getattr(im, "is_animated", False):
+            return None
+        if im.mode != "RGB":
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[-1])
+            im = bg
+        max_edge = int(CONFIG.get("sticker_autocollect_max_edge", 512) or 512)
+        if max(im.size) > max_edge:
+            im.thumbnail((max_edge, max_edge))
+        cap = int(CONFIG.get("sticker_autocollect_max_kb", 380) or 380) * 1024
+        for quality in (88, 80, 70):
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=quality, optimize=True)
+            if buf.tell() <= cap:
+                return buf.getvalue()
+        return None
+    except Exception:
+        return None
+
+
+def _sticker_known_sigs():
+    """索引里已收的自动表情 sha1 前缀集合（文件名 auto_<sha1前12>）"""
+    sigs = set()
+    try:
+        with open(_STICKER_INDEX, "r", encoding="utf-8") as f:
+            idx = json.load(f) or {}
+        for files in (idx.get("tags") or {}).values():
+            for rel in files or []:
+                base = os.path.basename(str(rel))
+                if base.startswith("auto_") and "." in base:
+                    sigs.add(base[5:base.rfind(".")])
+    except Exception:
+        pass
+    return sigs
+
+
+def _sticker_store(sig, jpeg, tag, desc):
+    """落盘 + 更新索引（原子写）；重复/超限返回 False"""
+    try:
+        tag = str(tag or "").strip()
+        if not tag:
+            return False
+        rel = f"{tag}/auto_{sig[:12]}.jpg"
+        with _STICKER_AUTO_LOCK:
+            try:
+                with open(_STICKER_INDEX, "r", encoding="utf-8") as f:
+                    idx = json.load(f) or {}
+            except Exception:
+                idx = {}
+            tags_map = idx.setdefault("tags", {})
+            files = tags_map.setdefault(tag, [])
+            if rel in files:
+                return False
+            cap = int(CONFIG.get("sticker_autocollect_max_per_tag", 60) or 0)
+            auto_cnt = sum(1 for x in files if os.path.basename(str(x)).startswith("auto_"))
+            if cap and auto_cnt >= cap:
+                print(f"[AI对话] 表情自动入库：标签「{tag}」已满 {cap} 张，跳过")
+                return False
+            os.makedirs(os.path.join(_STICKER_DIR, tag), exist_ok=True)
+            with open(os.path.join(_STICKER_DIR, rel), "wb") as f:
+                f.write(jpeg)
+            files.append(rel)
+            if desc:
+                idx.setdefault("descs", {})[rel] = str(desc)[:30]
+            tmp = _STICKER_INDEX + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(idx, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, _STICKER_INDEX)
+        return True
+    except Exception as e:
+        print(f"[AI对话] 表情自动入库写盘失败: {type(e).__name__}")
+        return False
+
+
+def _sticker_classify(jpeg):
+    """让当前可用（且支持识图）的模型判图并选标签；返回 (tag, desc) 或 None"""
+    tags = [t for t, v in (_load_stickers() or {}).items() if v]
+    if not tags:
+        return None
+    data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    messages = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": data_url}},
+        {"type": "text", "text": _STICKER_AUTO_PROMPT + "\n可选标签：" + "、".join(tags)},
+    ]}]
+    deadline = time.time() + 60          # 整体上限：判图是后台任务，别无限重试
+    for _attempt, mc in _targets(True):
+        if time.time() > deadline:
+            break
+        try:
+            api_key = str(mc.get("key") or "").strip()
+            if not api_key:
+                continue
+            proto = str(mc.get("protocol") or "openai").strip().lower()
+            if proto == "gemini":
+                body = _openai_messages_to_gemini(messages)
+                body["generationConfig"] = {"temperature": 0, "maxOutputTokens": 200,
+                                            "thinkingConfig": {"thinkingBudget": 0}}
+                r = requests.post(_gemini_endpoint(mc),
+                                  headers={"Content-Type": "application/json",
+                                           "x-goog-api-key": api_key},
+                                  json=body, timeout=20)
+                if r.status_code != 200:
+                    continue
+                text, _err = _gemini_parse(r)
+            else:
+                body = {"model": mc.get("model"), "messages": messages,
+                        "temperature": 0, "max_tokens": 200}
+                _think = _thinking_payload(mc, "openai")
+                if _think:
+                    body.update(_think)
+                r = requests.post(mc["url"],
+                                  headers={"Content-Type": "application/json",
+                                           "Authorization": f"Bearer {api_key}"},
+                                  json=body, timeout=20)
+                if r.status_code != 200:
+                    continue
+                text = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            if not text:
+                continue
+            m = re.search(r"\{.*?\}", text, re.S)
+            if not m:
+                continue
+            obj = json.loads(m.group(0))
+            if not obj.get("ok"):
+                return None
+            tag = str(obj.get("tag") or "").strip()
+            desc = str(obj.get("desc") or "").strip()[:30]
+            if tag in tags:
+                return tag, desc
+            # 不在现有标签里 → 只有开了「允许新建标签」才接受，并且要有上限
+            if not _sticker_valid_tag(tag):
+                print(f"[AI对话] 表情自动入库：标签「{tag}」不合法（2~6 个汉字/字母数字），跳过")
+                return None
+            if not CONFIG.get("sticker_autocollect_new_tag", True):
+                print(f"[AI对话] 表情自动入库：标签「{tag}」不在现有清单（未开启新建标签），跳过")
+                return None
+            cap_tags = int(CONFIG.get("sticker_autocollect_max_tags", 40) or 0)
+            if cap_tags and _sticker_tag_count() >= cap_tags:
+                print(f"[AI对话] 表情自动入库：标签已达上限 {cap_tags} 个，跳过新标签「{tag}」")
+                return None
+            print(f"[AI对话] 表情自动入库：新建标签「{tag}」")
+            return tag, desc
+        except Exception as e:
+            print(f"[AI对话] 表情自动入库：{_attempt} 判图失败 {type(e).__name__}")
+            continue
+    return None
+
+
+def _sticker_try_ingest(url):
+    """下载 → 压缩 → 去重 → 判定 → 入库；异常一律吞掉并打日志"""
+    try:
+        resp = requests.get(url, timeout=15)
+        if resp.status_code != 200 or not resp.content:
+            return
+        raw = resp.content
+        if len(raw) > 8 * 1024 * 1024:
+            print("[AI对话] 表情自动入库：原图过大，跳过")
+            return
+        jpeg = _sticker_normalize(raw)
+        if not jpeg:
+            return
+        sig = hashlib.sha1(jpeg).hexdigest()
+        if sig[:12] in _sticker_known_sigs():
+            print("[AI对话] 表情自动入库：已有同款（sha1 重复），跳过")
+            return
+        got = _sticker_classify(jpeg)
+        if not got:
+            return
+        tag, desc = got
+        if _sticker_store(sig, jpeg, tag, desc):
+            print(f"[AI对话] 表情自动入库: {tag}/auto_{sig[:12]}.jpg（{len(jpeg)//1024}KB）{desc}")
+    except Exception as e:
+        print(f"[AI对话] 表情自动入库失败: {type(e).__name__}")
 
 
 def _sticker_prompt():
@@ -1045,55 +1565,193 @@ def _save_memories(memories):
     with open(LONG_TERM_MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(memories, f, ensure_ascii=False, indent=2)
 
-def remember_fact(user_id, fact):
-    """存储关于用户的事实到长期记忆（带去重和上限）"""
+def _norm_memory(item):
+    if isinstance(item, dict):
+        return {
+            "text": str(item.get("text") or "").strip(),
+            "kind": str(item.get("kind") or "fact"),
+            "scope": str(item.get("scope") or "global"),
+            "source": str(item.get("source") or "chat"),
+            "at": int(item.get("at") or 0),
+        }
+    return {"text": str(item or "").strip(), "kind": "fact",
+            "scope": "global", "source": "legacy", "at": 0}
+
+
+def remember_fact(user_id, fact, kind="fact", scope="global", source="chat"):
+    """存储关于用户的结构化事实（带去重和上限）。"""
+    text = str(fact or "").strip()[:120]
+    if not text:
+        return
     memories = _load_memories()
     uid = str(user_id)
-    if uid not in memories:
-        memories[uid] = []
-    # 去重：跳过已存在或语义相似的（以相同关键词开头的视为相似）
-    fact_stripped = fact.strip()[:80]
-    for existing in memories[uid]:
-        if existing[:60] == fact_stripped[:60]:
+    entries = [_norm_memory(x) for x in (memories.get(uid) or [])]
+    for e in entries:
+        if e["text"][:60] == text[:60] or text.startswith(e["text"][:30]) or \
+                e["text"].startswith(text[:30]):
             return
-        # 如果新事实以已有事实开头，或者反之，也跳过
-        if fact_stripped.startswith(existing[:30]) or existing.startswith(fact_stripped[:30]):
-            return
-    memories[uid].append(fact_stripped)
-    # 上限 30 条，超出时移除最旧的
-    if len(memories[uid]) > 30:
-        memories[uid] = memories[uid][-30:]
+    entries.append({"text": text, "kind": str(kind or "fact"),
+                    "scope": str(scope or "global"), "source": str(source or "chat"),
+                    "at": int(time.time())})
+    memories[uid] = entries[-30:]
     _save_memories(memories)
 
-def get_user_memories(user_id):
-    """获取关于某个用户的长期记忆"""
-    memories = _load_memories()
-    return memories.get(str(user_id), [])
 
-def extract_memory_from_interaction(user_id, content):
-    """从对话内容中提取可能值得记住的事实（关键词触发）"""
+def _memory_scope(event):
+    if event and event.get("message_type") == "group":
+        return f"group_{event.get('group_id')}"
+    return "global"
+
+
+def get_user_memories(user_id, scope=None):
+    """获取用户记忆文本；scope 只返回 global + 当前群。"""
+    memories = _load_memories()
+    out = []
+    for item in memories.get(str(user_id), []):
+        e = _norm_memory(item)
+        if not e["text"]:
+            continue
+        if scope and e["scope"] not in ("global", str(scope)):
+            continue
+        out.append(e)
+    return out
+
+
+def forget_user_memories(user_id, keyword=""):
+    memories = _load_memories()
+    uid = str(user_id)
+    entries = [_norm_memory(x) for x in (memories.get(uid) or [])]
+    before = len(entries)
+    keyword = str(keyword or "").strip()
+    if keyword:
+        entries = [e for e in entries if keyword not in e["text"]]
+    else:
+        entries = []
+    memories[uid] = entries
+    _save_memories(memories)
+    return before - len(entries)
+
+
+_MEMORY_LLM_AT = {}
+
+
+def _memory_llm_call(system: str, user: str) -> str:
+    """用当前模型做一次短文本调用（记忆整理专用）。"""
+    mc = _current_model()
+    if not mc:
+        return ""
+    key = str(mc.get("key") or "").strip()
+    if not key:
+        return ""
+    proto = str(mc.get("protocol") or "openai").lower()
+    timeout = float(CONFIG.get("memory_llm_timeout", 20) or 20)
+    try:
+        if proto == "gemini":
+            body = {"contents": [{"role": "user", "parts": [{"text": user}]}],
+                    "systemInstruction": {"parts": [{"text": system}]},
+                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 300}}
+            r = requests.post(_gemini_endpoint(mc),
+                              headers={"Content-Type": "application/json",
+                                       "x-goog-api-key": key},
+                              json=body, timeout=timeout)
+            if r.status_code != 200:
+                return ""
+            text, _err = _gemini_parse(r)
+            return text or ""
+        body = {"model": mc["model"],
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": user}],
+                "temperature": 0.1, "max_tokens": 300}
+        r = requests.post(mc["url"],
+                          headers={"Content-Type": "application/json",
+                                   "Authorization": f"Bearer {key}"},
+                          json=body, timeout=timeout)
+        if r.status_code != 200:
+            return ""
+        return r.json()["choices"][0]["message"]["content"]
+    except Exception:
+        return ""
+
+
+def _memory_llm_extract(user_id, content, scope="global"):
+    """让模型判断并整理值得长期记住的事实（后台线程调用）。"""
+    now = time.time()
+    key = f"{user_id}|{scope}"
+    if now - _MEMORY_LLM_AT.get(key, 0) < 60:
+        return
+    _MEMORY_LLM_AT[key] = now
+    if len(_MEMORY_LLM_AT) > 500:
+        _MEMORY_LLM_AT.clear()
+    system = (
+        "你是 QQ 群聊机器人的记忆整理器。判断用户这句话是否包含值得长期记住的、"
+        "关于用户本人的稳定信息（身份、称呼、偏好、关系、经历、习惯、所在地等）。"
+        "忽略：提问、反问、玩笑、临时状态、对别人的描述、命令。"
+        "只输出 JSON：{\"facts\":[{\"text\":\"简洁事实\",\"kind\":\"identity|preference|relationship|fact\"}]}。"
+        "最多 2 条；没有就输出 {\"facts\":[]}，不要解释。"
+    )
+    raw = _memory_llm_call(system, f"用户消息：{content}")
+    if not raw:
+        return
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[a-zA-Z]*\s*|```$", "", raw).strip()
+    try:
+        data = json.loads(raw)
+        facts = data.get("facts") or []
+    except Exception:
+        return
+    for item in facts[:2]:
+        if isinstance(item, dict):
+            text = str(item.get("text") or "").strip()
+            kind = str(item.get("kind") or "fact")
+        else:
+            text, kind = str(item or "").strip(), "fact"
+        if len(text) >= 2:
+            remember_fact(user_id, text, kind=kind, scope=scope, source="llm")
+
+
+def _memory_extract_async(user_id, content, scope):
+    try:
+        t = threading.Thread(target=_memory_llm_extract,
+                             args=(user_id, content, scope),
+                             daemon=True, name="ai-memory")
+        t.start()
+        return True
+    except Exception:
+        return False
+
+
+def extract_memory_from_interaction(user_id, content, scope="global"):
+    """从对话内容中提取可能值得记住的事实（关键词 + 过滤提问/否定）。"""
     if not content:
         return
-    # 简单的关键词触发记忆提取
+    text = str(content).strip()
+    if len(text) < 4 or text.endswith(("?", "？", "吗", "呢", "吧")):
+        return
+    # 纯提问/反问不记
+    if any(x in text for x in ("你是谁", "我是谁", "你还记得", "叫什么名字吗", "是不是", "有没有")):
+        return
     memory_triggers = [
         "我叫", "我是", "我喜欢", "我不喜欢", "我住在", "我今年",
-        "我生日", "我工作", "我在", "我养了", "我有", "我最",
-        "我的名字", "我家的", "我家的", "我妈妈", "我爸爸",
-        "我男朋", "我女朋", "我老公", "我老婆", "我对象",
-        "我专业", "我学习", "我上班", "我公司",
+        "我生日", "我工作", "我养了", "我有", "我最",
+        "我的名字", "我妈妈", "我爸爸", "我男朋", "我女朋",
+        "我老公", "我老婆", "我对象", "我专业", "我学习", "我上班", "我公司",
     ]
     for trigger in memory_triggers:
-        if trigger in content:
-            remember_fact(user_id, content.strip()[:100])
+        if trigger in text:
+            if CONFIG.get("memory_llm", True) and _current_model():
+                _memory_extract_async(user_id, text, scope)
+            else:
+                remember_fact(user_id, text[:120], kind="fact", scope=scope, source="chat")
             return
 
-def build_memory_context(user_ids):
-    """为涉及的用户构建记忆上下文文本"""
+
+def build_memory_context(user_ids, scope=None):
+    """为涉及的用户构建记忆上下文文本（global + 当前群）。"""
     all_facts = []
     for uid in set(str(u) for u in user_ids if u):
-        facts = get_user_memories(uid)
-        for f in facts:
-            all_facts.append(f"[关于用户{uid}的记忆] {f}")
+        for e in get_user_memories(uid, scope=scope):
+            all_facts.append(f"[关于用户{uid}的记忆] {e['text']}")
     return "\n".join(all_facts) if all_facts else ""
 
 def load_nicknames():
@@ -1209,6 +1867,12 @@ CONFIG = {
     "temperature": 0.8,
     "max_tokens": 500,
     "api_timeout": 90,
+
+    # 联网搜索（function 工具 + 官方服务端工具回落）
+    "web_search_enabled": False,           # 总开关；开启后模型在需要时自动搜索
+    "web_search_base_url": "http://127.0.0.1:8888/search",   # 本地 SearXNG JSON API
+    "web_search_max_rounds": 3,            # 本地 function 循环上限（官方服务端搜索不限）
+
     "health_check_interval": 1800,
 
     # 人设
@@ -1219,6 +1883,12 @@ CONFIG = {
     "sticker_enabled": True,
     "sticker_max_per_reply": 1,
     "sticker_cooldown_sec": 30,
+    # 表情包自动入库（AI 看过的图 → 模型判定/打标 → 压缩进库；默认关）
+    "sticker_autocollect": False,
+    "sticker_autocollect_max_per_msg": 2,
+    "sticker_autocollect_max_per_tag": 60,
+    "sticker_autocollect_new_tag": True,
+    "sticker_autocollect_max_tags": 40,
 
     # 本地 TTS（[语音](文本)：piper 合成 wav → NapCat 自动转 silk 发送）
     "tts_enabled": True,
@@ -1228,8 +1898,17 @@ CONFIG = {
     "tts_model": "/root/botnest/data/tts/zh_CN-huayan-medium.onnx",
     "tts_max_chars": 40,
     "tts_timeout": 60,
+    # 同人语音 API（tts_backend=doujin 时使用）
+    "tts_doujin_url": "https://apii.xianyuw.cn/api/v1/doujin-ai-voice",
+    "tts_doujin_key": "",
+    "tts_doujin_voice": "东雪莲",
+    "tts_doujin_model": "",
+    "tts_doujin_prompt": "",
+    "tts_doujin_poll_sec": 7,
+    "tts_doujin_timeout": 150,
 
     # 低价备选型号链（同一个中转/同一把 key，逗号分隔；实测同组可用见 schema help）
+    "providers": [],              # 运营商预设（每项 {id,name,kind,url,key}，模型行 preset 引用 id）
     "gemini_fallback_models": "gemini-2.5-flash, gemini-3.7-flash, glm-5.3-flash",
 
     # 伪人消息自动撤回 / 失败转发主人
@@ -1264,6 +1943,54 @@ def _norm_endpoint(url):
     return u + "/v1/chat/completions"
 
 
+def _providers_raw():
+    raw = CONFIG.get("providers")
+    return raw if isinstance(raw, list) else []
+
+
+def _resolve_preset(m):
+    """模型记录里的 preset（运营商预设 id）→ 预设记录；没设置/找不到返回 None"""
+    pid = str(m.get("preset") or "").strip()
+    if not pid:
+        return None
+    for p in _providers_raw():
+        if isinstance(p, dict) and str(p.get("id") or "") == pid:
+            return p
+    print(f"[AI对话] 运营商预设 {pid!r} 不存在（模型 {m.get('name') or m.get('model')}），"
+          f"改用模型行自己的地址/密钥")
+    return None
+
+
+def _ensure_providers():
+    """运营商预设：补主键（p1/p2…）/ 名称去重；返回 True 表示改过（调用方负责落盘）"""
+    provs = _providers_raw()
+    if not provs:
+        return False
+    changed = False
+    used = {str(p.get("id")) for p in provs if isinstance(p, dict) and p.get("id")}
+    seen = set()
+    for p in provs:
+        if not isinstance(p, dict):
+            continue
+        if not p.get("id"):
+            i = 1
+            while f"p{i}" in used:
+                i += 1
+            p["id"] = f"p{i}"
+            used.add(p["id"])
+            changed = True
+        base = str(p.get("name") or "运营商").strip() or "运营商"
+        name, n = base, 2
+        while name in seen:
+            name = f"{base}-{n}"
+            n += 1
+        seen.add(name)
+        if p.get("name") != name:
+            p["name"] = name
+            changed = True
+    return changed
+
+
 def _models_raw():
     raw = CONFIG.get("models")
     return raw if isinstance(raw, list) else []
@@ -1274,10 +2001,25 @@ def _norm_model(m):
     if not isinstance(m, dict):
         return None
     model = str(m.get("model") or "").strip()
-    url = _norm_endpoint(m.get("url"))
-    key = str(m.get("key") or "").strip()
+    proto = str(m.get("protocol") or "openai").strip().lower()
+    prov = str(m.get("provider") or "").strip().lower()
+    pre = _resolve_preset(m)      # 运营商预设：kind/url/key 优先，模型行留空即可
+    if pre:
+        prov = str(pre.get("kind") or prov).strip().lower()
+    if prov == "gemini":          # 运营商选 Google → 必须走原生协议
+        proto = "gemini"
+    if proto == "gemini" and not prov:
+        prov = "gemini"
+    raw_url = ((str(pre.get("url") or "").strip() if pre else "")
+               or str(m.get("url") or "").strip())
+    raw_key = ((str(pre.get("key") or "").strip() if pre else "")
+               or str(m.get("key") or "").strip())
+    # gemini 原生协议的地址不套 OpenAI 的 /chat/completions 补全（_gemini_endpoint 自己拼）
+    url = (raw_url.rstrip("/") if proto == "gemini" else _norm_endpoint(raw_url))
+    key = raw_key
     if not (model and url and key):
         return None
+    _tb = m.get("thinking_budget")
     return {
         "id": str(m.get("id") or ""),
         "name": str(m.get("name") or model),
@@ -1286,7 +2028,12 @@ def _norm_model(m):
         "key": key,
         "vision": bool(m.get("vision", True)),
         "enabled": bool(m.get("enabled", True)),
-        "protocol": str(m.get("protocol") or "openai"),
+        "protocol": proto,
+        "provider": prov,
+        "thinking": str(m.get("thinking") or "").strip().lower(),
+        "thinking_budget": "" if _tb in (None, "") else str(_tb).strip(),
+        "reasoning_effort": "" if m.get("reasoning_effort") in (None, "")
+                            else str(m.get("reasoning_effort")).strip(),
     }
 
 
@@ -1478,6 +2225,8 @@ def reload_config():
     load_config()
     if _ensure_models():             # 面板若手改了配置，缺 models 时补迁移
         _dump_config()
+    if _ensure_providers():          # 运营商预设补主键/去重名
+        _dump_config()
     try:
         _load_stickers(force=True)   # 面板改完表情库/开关后立刻生效
     except Exception:
@@ -1485,6 +2234,8 @@ def reload_config():
 
 load_config()
 if _ensure_models():                # 首次启动：把旧的 glm/gemini 两槽位迁成模型库
+    _dump_config()
+if _ensure_providers():             # 运营商预设：补 id / 名称去重
     _dump_config()
 _unique_model_names(CONFIG.get("models") or [])   # 补齐 id / 显示名去重（手写 JSON 也能用）
 
@@ -1522,7 +2273,33 @@ _health_thread = threading.Thread(target=_health_check_loop, daemon=True)
 _health_thread.start()
 
 # 分群独立记忆（带线程锁）
-message_history = {}
+_HISTORY_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "ai_history.json")
+_history_lock = threading.Lock()
+
+
+def _load_history_file():
+    try:
+        with open(_HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {str(k): v for k, v in data.items() if isinstance(v, list)}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_history_file():
+    try:
+        os.makedirs(os.path.dirname(_HISTORY_FILE), exist_ok=True)
+        tmp = _HISTORY_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(message_history, f, ensure_ascii=False)
+        os.replace(tmp, _HISTORY_FILE)
+    except Exception:
+        pass
+
+
+message_history = _load_history_file()
 _history_lock = threading.Lock()
 _nickname_lock = threading.Lock()
 
@@ -1572,6 +2349,48 @@ def is_privileged(event):
     """主人或管理员（伪人插件没有主人专属指令）"""
     return is_master(event) or is_admin(event)
 
+
+_GROUP_ADMIN_CACHE = {}
+
+
+def is_group_admin(event):
+    """本群群主/管理员也算有权限（NapCat 成员列表，缓存 60 秒）。"""
+    if is_privileged(event):
+        return True
+    if event.get("message_type") != "group":
+        return False
+    gid = str(event.get("group_id") or "")
+    uid = str(event.get("user_id") or "")
+    if not gid.isdigit() or not uid.isdigit():
+        return False
+    now = time.time()
+    hit = _GROUP_ADMIN_CACHE.get(gid)
+    if not hit or now - hit[0] > 60:
+        try:
+            base = str(get_config("NAPCAT_HTTP", "") or "").rstrip("/")
+            token = str(get_config("ACCESS_TOKEN", "") or "")
+            params = {"group_id": gid}
+            if token:
+                params["access_token"] = token
+            r = requests.get(base + "/get_group_member_list", params=params, timeout=6)
+            data = r.json() if r.text else {}
+            members = data.get("data") or [] if data.get("status") == "ok" else []
+            _GROUP_ADMIN_CACHE[gid] = (now, members)
+            hit = _GROUP_ADMIN_CACHE[gid]
+        except Exception:
+            return False
+    for m in (hit[1] or []):
+        if str(m.get("user_id") or "") == uid:
+            return str(m.get("role") or "") in ("owner", "admin")
+    return False
+
+
+def _require_group_admin(event) -> bool:
+    if is_group_admin(event):
+        return True
+    send_message(event, "只有主人、管理员或本群群主/管理员可以操作这个开关。")
+    return True
+
 def add_to_history(event, role, content, triggered=False, has_image=False, user_id=None):
     key = get_session_key(event)
     if user_id is None:
@@ -1599,6 +2418,7 @@ def add_to_history(event, role, content, triggered=False, has_image=False, user_
         max_hist = CONFIG.get("max_history", 50)
         if len(message_history[key]) > max_hist:
             message_history[key] = message_history[key][-max_hist:]
+        _save_history_file()
 
 def get_context_for_ai(event):
     with _history_lock:
@@ -1657,6 +2477,7 @@ def clear_history(event=None, key=None):
                 del message_history[k]
         else:
             message_history.clear()
+        _save_history_file()
     print("[AI对话] 历史已清除")
 
 def is_at_me(event):
@@ -1667,12 +2488,20 @@ def is_at_me(event):
                 return True
     return False
 
+_QUOTED_IMAGES_MAX = 2                # 引用消息最多带几张原图（防止把上下文塞爆）
+
+
 def _quoted_content(event, limit=200):
     """取被引用消息的正文（只取一层），让模型看懂"他这句话是接着哪条说的"。
 
-    返回 {"name","qq","text"} 或 None。任何失败都返回 None —— 引用解析绝不能影响正常回复。
+    返回 {"name","qq","text","images","has_image"} 或 None。任何失败都返回 None
+    —— 引用解析绝不能影响正常回复。
     取法两段：① NapCat get_msg（短 id → 正文，覆盖最近的群消息）
              ② 本地历史里按 message_id 兜底（只覆盖记过的消息，如机器人自己发的）
+
+    `images` 是被引用消息里图片段的 url（原图）。旧实现只把图片折成文字 "[图片]"，
+    于是「引用一张图 + 问这是什么」时模型只看到这四个字，只能回「没看到图」
+    （2026-11-14 依星线上实测 11 次）。调用方须把这些 url 并进 call_ai 的 images。
     """
     rid = ""
     for seg in (event.get("message") or []):
@@ -1690,30 +2519,36 @@ def _quoted_content(event, limit=200):
                               json={"message_id": int(rid)}, timeout=5).json()
             d = r.get("data") or {}
             if d:
-                texts, has_img = [], False
+                texts, has_img, imgs = [], False, []
                 for seg in (d.get("message") or []):
                     t = seg.get("type")
+                    data = seg.get("data") or {}
                     if t == "text":
-                        texts.append((seg.get("data") or {}).get("text", ""))
+                        texts.append(data.get("text", ""))
                     elif t in ("image", "mface"):
                         has_img = True
+                        u = str(data.get("url") or "").strip()
+                        if u and len(imgs) < _QUOTED_IMAGES_MAX:
+                            imgs.append(u)
                 body = "".join(texts).strip()
                 if has_img:
                     body = (body + " [图片]").strip()
-                if body:
+                if body or imgs:
                     s = d.get("sender") or {}
                     return {"name": s.get("card") or s.get("nickname") or "某人",
                             "qq": d.get("user_id") or "",
-                            "text": body[:limit]}
+                            "text": (body or "[图片]")[:limit],
+                            "images": imgs, "has_image": has_img}
     except Exception as e:
         print(f"[AI对话] 取引用消息失败(get_msg): {e}")
-    # ② 本地历史兜底
+    # ② 本地历史兜底（历史只存文本，拿不到图片 url）
     try:
         for rec in reversed(message_history.get(get_session_key(event)) or []):
             if str(rec.get("msg_id") or "") == rid and rec.get("role") == "user":
                 return {"name": rec.get("sender_name") or "某人",
                         "qq": rec.get("user_id") or "",
-                        "text": (rec.get("content") or "")[:limit]}
+                        "text": (rec.get("content") or "")[:limit],
+                        "images": [], "has_image": bool(rec.get("has_image"))}
     except Exception:
         pass
     return None
@@ -1915,6 +2750,7 @@ def download_image_as_base64(url):
         resp = requests.get(url, timeout=10)
         if resp.status_code == 200:
             return base64.b64encode(resp.content).decode("utf-8")
+        print(f"[AI对话] 下载图片失败: HTTP {resp.status_code}（{str(url)[:60]}…）")
     except Exception as e:
         print(f"[AI对话] 下载图片失败: {e}")
     return None
@@ -2053,7 +2889,8 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
     user_ids = [user_id]
     if additional_user_ids:
         user_ids.extend(additional_user_ids)
-    memory_context = build_memory_context(user_ids)
+    memory_context = build_memory_context(
+        user_ids, scope=_memory_scope(event) if event else "global")
     if memory_context:
         combined += "\n\n[长期记忆]\n" + memory_context
 
@@ -2311,8 +3148,352 @@ def _targets(need_vision=False):
     return out
 
 
+# ============ 官方 Gemini 原生协议（protocol=gemini）============
+# 官方 generativelanguage.googleapis.com 不是 OpenAI 兼容：
+#   地址 .../v1beta/models/<model>:generateContent，鉴权 x-goog-api-key
+#   body  {"contents":[{role,parts:[{text}|{inlineData}]}], "systemInstruction":..., "generationConfig":{...}}
+#   回包 candidates[0].content.parts[*].text（被拦看 promptFeedback.blockReason）
+# 中转（allgpt 等）虽然也能走 OpenAI 格式，但“官方直连”必须走原生协议，故单独实现。
+_GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def _gemini_endpoint(mc):
+    """模型记录 → 原生 generateContent 地址（三种 url 写法都认）"""
+    url = (mc.get("url") or "").strip()
+    # 兜底：模型库归一化时可能被补成 OpenAI 端点（.../v1/chat/completions），这里剥掉
+    url = re.sub(r"/(v\d+[a-z0-9]*)?/?chat/completions/?$", "", url).rstrip("/")
+    url = url or _GEMINI_DEFAULT_BASE
+    if ":generateContent" in url:
+        return url
+    model = (mc.get("model") or "").strip()
+    return f"{url}/models/{model}:generateContent"
+
+
+def _openai_messages_to_gemini(messages):
+    """把 OpenAI 风格 messages 转成 Gemini 原生 contents/systemInstruction（支持 base64 图片）"""
+    system_parts, contents = [], []
+    for m in messages or []:
+        role = m.get("role")
+        content = m.get("content")
+        if role == "system":
+            if isinstance(content, str) and content.strip():
+                system_parts.append({"text": content})
+            continue
+        parts = []
+        if isinstance(content, str):
+            if content:
+                parts.append({"text": content})
+        elif isinstance(content, list):
+            for seg in content:
+                if not isinstance(seg, dict):
+                    continue
+                if seg.get("type") == "text":
+                    parts.append({"text": seg.get("text") or ""})
+                elif seg.get("type") == "image_url":
+                    u = ((seg.get("image_url") or {}).get("url") or "")
+                    if u.startswith("data:"):
+                        head, _, b64 = u.partition(",")
+                        mime = (head[5:].split(";")[0] or "image/jpeg").strip()
+                        if b64:
+                            parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+        if parts:
+            contents.append({"role": "model" if role == "assistant" else "user", "parts": parts})
+    body = {"contents": contents}
+    if system_parts:
+        body["systemInstruction"] = {"parts": system_parts}
+    return body
+
+
+def _gemini_parse(resp):
+    """原生响应取文本；被拦/空回复返回 (None, 原因)"""
+    try:
+        d = resp.json()
+    except Exception:
+        return None, f"响应不是 JSON: {(resp.text or '')[:60]}"
+    err = d.get("error")
+    if err:
+        return None, f"{(err.get('status') or '')} {err.get('message') or ''}".strip()[:120]
+    fb = d.get("promptFeedback") or {}
+    cands = d.get("candidates") or []
+    if cands:
+        parts = (cands[0].get("content") or {}).get("parts") or []
+        text = "".join(p.get("text") or "" for p in parts if isinstance(p, dict))
+        if text.strip():
+            return text, None
+        return None, f"空回复（finishReason={cands[0].get('finishReason')}"
+    return None, f"没有候选（blockReason={fb.get('blockReason')}）"
+
+
+# ============ 思考等级（面板可选：关闭 / 最低 / 中等 / 高 / 最高）============
+# 不同运营商支持的档位不同，这里统一换算成各自协议能认的参数：
+#   Google Gemini（原生）：thinkingConfig.thinkingBudget（0=真关闭）
+#   智谱 GLM：reasoning_effort=low/high/max —— **不支持关闭**，"关闭"会降级成最低档
+#   DeepSeek：reasoning_effort=low/high/max，关闭用 "none"（实测不产生思考 token）
+#   其它 OpenAI 兼容（中转/自建）：原样传 reasoning_effort，关闭用 "none"
+_THINK_LEVELS = ("off", "low", "medium", "high", "max")
+_GEMINI_BUDGET = {"off": 0, "low": 512, "medium": 2048, "high": 8192, "max": 24576}
+
+
+def _thinking_payload(mc, proto):
+    """把「思考等级」换算成请求体参数；未设置/无法识别返回 None（不传，走服务端默认）。"""
+    lvl = str(mc.get("thinking") or "").strip().lower()
+    if lvl not in _THINK_LEVELS:
+        return None
+    prov = str(mc.get("provider") or "").strip().lower()
+    if proto == "gemini":
+        budget = _GEMINI_BUDGET.get(lvl)
+        return {"thinkingBudget": budget} if budget is not None else None
+    if prov == "glm":
+        if lvl == "off":
+            print("[AI对话] 智谱 GLM 不支持关闭思考，已按「最低」处理")
+        return {"reasoning_effort": {"off": "low", "low": "low", "medium": "high",
+                                     "high": "high", "max": "max"}[lvl]}
+    # deepseek / 通用 OpenAI 兼容
+    return {"reasoning_effort": {"off": "none", "low": "low", "medium": "medium",
+                                 "high": "high", "max": "max"}[lvl]}
+
+
+# ============ 联网搜索（本地 function 工具 + DeepSeek 官方服务端工具回落）============
+# 官方路径：DeepSeek 官方 API（provider=deepseek，如 api.deepseek.com）支持服务端联网工具
+#   deepseek_web_search —— 声明到 tools 后搜索在服务端完成，客户端无需执行任何工具，
+#   最终文本仍在 choices[0].message.content，引用在 message.annotations。
+# 本地路径：其余模型走标准 function 工具循环，底层调本机 SearXNG 的 JSON API。
+_WEB_SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": "搜索互联网获取最新信息。当你需要当前事实、新闻、价格、天气等"
+                       "超出训练数据的内容时调用；可以一次提交多个查询词。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "1~3 个搜索查询词",
+                    "maxItems": 3,
+                }
+            },
+            "required": ["queries"],
+        },
+    },
+}
+_DEEPSEEK_SERVER_TOOLS = [
+    {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+]
+
+
+def _is_deepseek_official(mc):
+    """模型是否走 DeepSeek 官方直连（provider=deepseek）——只有官方支持服务端联网工具"""
+    return (mc or {}).get("provider") == "deepseek"
+
+
+def _searxng_search(queries):
+    """本地联网搜索：调本机 SearXNG JSON API，返回格式化的结果文本。"""
+    base = (CONFIG.get("web_search_base_url") or "").strip() or "http://127.0.0.1:8888/search"
+    if isinstance(queries, str):
+        queries = [queries]
+    queries = [str(q).strip() for q in (queries or []) if str(q).strip()][:3]
+    if not queries:
+        return "[搜索失败] 未提供查询词"
+    all_items, seen = [], set()
+    for q in queries:
+        try:
+            r = requests.get(base, params={"q": q, "format": "json"}, timeout=15)
+            if r.status_code != 200:
+                continue
+            results = (r.json() or {}).get("results") or []
+        except Exception as e:
+            print(f"[AI对话] 本地搜索 {q!r} 失败: {e}")
+            continue
+        for it in results:
+            title = (it.get("title") or "").strip()
+            url = (it.get("url") or "").strip()
+            content = (it.get("content") or "").strip()
+            if not title and not url:
+                continue
+            key = (url or title)[:120]
+            if key in seen:
+                continue
+            seen.add(key)
+            line = title or "(无标题)"
+            if url:
+                line += f"\n{url}"
+            if content:
+                line += f"\n{content}"
+            all_items.append(line)
+        if len(all_items) >= 10:
+            break
+    if not all_items:
+        return "[搜索失败] 未获取到任何结果"
+    body = "\n\n".join(f"{i + 1}. {b}" for i, b in enumerate(all_items[:12]))
+    return "以下是最新搜索结果（供参考，请据此作答）：\n" + body
+
+
+def _post_model(mc, api_key, messages, attempt, proto, extra=None):
+    """单次模型 HTTP 请求（含瞬时故障重试一次）。extra 追加到 OpenAI 请求体。
+    返回 requests.Response；彻底失败时抛异常。"""
+    _TRANSIENT = (429, 500, 502, 503, 504)
+    _RETRY_DELAY = 1.2
+    _timeout = (CONFIG.get("api_timeout", 90)
+                if attempt == _primary_model_name()
+                else min(CONFIG.get("api_timeout", 90), 30))
+    resp = None
+    for _try in range(2):
+        _start = time.time()
+        try:
+            if proto == "gemini":
+                _gb = _openai_messages_to_gemini(messages)
+                _gb["generationConfig"] = {
+                    "temperature": CONFIG.get("temperature", 0.8),
+                    "maxOutputTokens": CONFIG.get("max_tokens", 500),
+                }
+                _think = _thinking_payload(mc, "gemini")
+                if _think:
+                    _gb["generationConfig"]["thinkingConfig"] = _think
+                else:
+                    _tb = mc.get("thinking_budget")
+                    if _tb not in (None, ""):
+                        try:
+                            _gb["generationConfig"]["thinkingConfig"] = {"thinkingBudget": int(_tb)}
+                        except (TypeError, ValueError):
+                            pass
+                resp = requests.post(
+                    _gemini_endpoint(mc),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                    json=_gb, timeout=_timeout)
+            else:
+                _ob = {"model": mc["model"], "messages": messages,
+                       "temperature": CONFIG.get("temperature", 0.8),
+                       "max_tokens": CONFIG.get("max_tokens", 500)}
+                _think = _thinking_payload(mc, "openai")
+                if _think:
+                    _ob.update(_think)
+                else:
+                    _eff = str(mc.get("reasoning_effort") or "").strip()
+                    if _eff:
+                        _ob["reasoning_effort"] = _eff
+                if extra:
+                    _ob.update(extra)
+                resp = requests.post(
+                    mc["url"],
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                    json=_ob, timeout=_timeout)
+        except Exception as _e:
+            if _try == 0:
+                print(f"[AI对话] {attempt} 连接异常，{_RETRY_DELAY}s 后重试一次: {_e}")
+                time.sleep(_RETRY_DELAY)
+                continue
+            raise
+        _elapsed = time.time() - _start
+        print(f"[AI对话] 返回耗时: {_elapsed:.1f}s, 状态码: {resp.status_code}" + ("（重试）" if _try else ""))
+        if resp.status_code in _TRANSIENT and _try == 0:
+            print(f"[AI对话] {attempt} 返回 {resp.status_code}，{_RETRY_DELAY}s 后重试一次")
+            time.sleep(_RETRY_DELAY)
+            continue
+        break
+    return resp
+
+
+def _openai_message(resp):
+    """OpenAI 协议 200 响应 → message 字典（含 content / tool_calls）"""
+    return resp.json()["choices"][0]["message"]
+
+
+def _plain_reply(mc, api_key, messages, attempt, proto):
+    """不带工具的单次调用（原行为）。返回 (text, error)；text 可能为空串。"""
+    try:
+        resp = _post_model(mc, api_key, messages, attempt, proto)
+    except Exception as e:
+        return None, f"{attempt} 调用失败: {e}"
+    if resp.status_code != 200:
+        return None, f"{attempt} API 错误: {resp.status_code}"
+    if proto == "gemini":
+        _text, _gerr = _gemini_parse(resp)
+        if _text is None:
+            return None, f"{attempt} 官方 Gemini 不可用: {_gerr}"
+        return _text, None
+    try:
+        return (_openai_message(resp).get("content") or "") or "", None
+    except Exception as e:
+        return None, f"{attempt} 响应解析失败: {e}"
+
+
+def _search_reply(mc, api_key, messages, attempt):
+    """带联网搜索的调用。返回 (text, error)；text 可能为空串。"""
+    proto = (mc.get("protocol") or "openai").strip().lower()
+
+    # 官方 DeepSeek：优先服务端联网工具（无循环）；400「不支持」时回落到本地 function 工具
+    if _is_deepseek_official(mc):
+        try:
+            resp = _post_model(mc, api_key, messages, attempt, proto,
+                               extra={"tools": _DEEPSEEK_SERVER_TOOLS})
+        except Exception as e:
+            return None, f"{attempt} 调用失败: {e}"
+        if resp.status_code == 200:
+            try:
+                content = (_openai_message(resp).get("content") or "").strip()
+                if content:
+                    return content, None
+                return None, f"{attempt} 官方搜索返回空回复"
+            except Exception as e:
+                return None, f"{attempt} 响应解析失败: {e}"
+        if resp.status_code == 400:
+            print(f"[AI对话] {attempt} 官方联网工具不可用（{resp.status_code}），回落本地搜索")
+        else:
+            return None, f"{attempt} API 错误: {resp.status_code}"
+        # 400 → 继续走本地 function 工具
+
+    # 本地 function 工具循环（OpenAI 兼容协议；Gemini 原生暂不做）
+    if proto == "gemini":
+        return _plain_reply(mc, api_key, messages, attempt, proto)
+
+    max_rounds = max(1, int(CONFIG.get("web_search_max_rounds", 3) or 3))
+    loop_msgs = list(messages)
+    for _round in range(max_rounds + 1):
+        try:
+            resp = _post_model(mc, api_key, loop_msgs, attempt, proto,
+                               extra={"tools": [_WEB_SEARCH_TOOL]})
+        except Exception as e:
+            return None, f"{attempt} 调用失败: {e}"
+        if resp.status_code != 200:
+            # 端点不认识 tools（400）→ 退化：不带工具重发一次普通请求
+            if resp.status_code == 400 and _round == 0:
+                print(f"[AI对话] {attempt} 不支持 function 工具（400），降级为普通对话")
+                return _plain_reply(mc, api_key, messages, attempt, proto)
+            return None, f"{attempt} API 错误: {resp.status_code}"
+        try:
+            msg = _openai_message(resp)
+        except Exception as e:
+            return None, f"{attempt} 响应解析失败: {e}"
+        tool_calls = msg.get("tool_calls") or []
+        if not tool_calls:
+            return (msg.get("content") or "") or "", None
+        # 执行工具并回填
+        loop_msgs.append({"role": "assistant",
+                          "content": msg.get("content"),
+                          "tool_calls": tool_calls})
+        for tc in tool_calls:
+            fn = (tc.get("function") or {})
+            name = fn.get("name")
+            args = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(args) if isinstance(args, str) else (args or {})
+            except Exception:
+                args = {}
+            if name == "web_search":
+                result = _searxng_search(args.get("queries") if isinstance(args, dict) else None)
+            else:
+                result = f"[未知工具] {name}"
+            loop_msgs.append({"role": "tool",
+                              "tool_call_id": tc.get("id") or "",
+                              "content": result})
+        print(f"[AI对话] {attempt} 本地搜索轮 {_round + 1}：执行 {len(tool_calls)} 个工具调用")
+    return None, f"{attempt} 达到最大搜索轮数（{max_rounds}）仍未结束"
+
+
 def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, mentions=None,
-            prev_name=None, mode=None):
+            prev_name=None, mode=None, web_search=False):
     """调用 AI API，带自动容错：上次成功的 → 当前模型 → 其余按模型库顺序（都失败返回 None）"""
     global _active_model
     targets = _targets(need_vision=bool(images))
@@ -2371,48 +3552,23 @@ def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, men
 
             print(f"[AI对话] 尝试模型: {attempt}, 消息: {len(messages)}, 图片: {len(images)}")
 
-            import time as _time
-            # 瞬时故障（连接被重置/超时/限流/5xx）先在**同一模型**上重试一次，再谈切换：
-            # 2026-10-28 实测中转偶发 ConnectionReset + 5xx，一次重试就能救回来，
-            # 而旧代码会直接判主模型死刑 → 备模型也挂 → 给用户回兜底文案。
-            _TRANSIENT = (429, 500, 502, 503, 504)
-            _RETRY_DELAY = 1.2
-            resp = None
-            for _try in range(2):
-                _start = _time.time()
-                try:
-                    resp = requests.post(
-                        model_config["url"],
-                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-                        json={"model": model_config["model"], "messages": messages, "temperature": CONFIG.get("temperature", 0.8), "max_tokens": CONFIG.get("max_tokens", 500)},
-                        timeout=(CONFIG.get("api_timeout", 90)
-                                 if attempt == _primary_model_name()
-                                 else min(CONFIG.get("api_timeout", 90), 30))
-                    )
-                except Exception as _e:
-                    if _try == 0:
-                        print(f"[AI对话] {attempt} 连接异常，{_RETRY_DELAY}s 后重试一次: {_e}")
-                        time.sleep(_RETRY_DELAY)
-                        continue
-                    raise
-                _elapsed = _time.time() - _start
-                print(f"[AI对话] 返回耗时: {_elapsed:.1f}s, 状态码: {resp.status_code}" + ("（重试）" if _try else ""))
-                if resp.status_code in _TRANSIENT and _try == 0:
-                    print(f"[AI对话] {attempt} 返回 {resp.status_code}，{_RETRY_DELAY}s 后重试一次")
-                    time.sleep(_RETRY_DELAY)
-                    continue
-                break
-
-            if resp.status_code == 200:
+            _proto = (model_config.get("protocol") or "openai").strip().lower()
+            if web_search:
+                _text, _err = _search_reply(model_config, api_key, messages, attempt)
+            else:
+                _text, _err = _plain_reply(model_config, api_key, messages, attempt, _proto)
+            if _text is not None:
                 _mark_model_ok(model_config.get("id"))
                 with _model_lock:
                     if _active_model != model_config.get("id"):
                         _active_model = model_config.get("id")
                         if _current_model() and _active_model != _current_model()["id"]:
                             print(f"[AI对话] 当前模型不可用，暂用「{attempt}」（成功后继续用它，直到手动切换）")
-                return resp.json()["choices"][0]["message"]["content"], None
+                return _text, None
             _mark_model_fail(model_config.get("id"))
-            last_error = f"{attempt} API 错误: {resp.status_code}"
+            last_error = _err
+            if _err:
+                print(f"[AI对话] {_err}")
         except Exception as e:
             _mark_model_fail(model_config.get("id"))
             last_error = f"{attempt} 调用失败: {e}"
@@ -2469,6 +3625,8 @@ registry = CommandRegistry("AI对话")
 
 
 def _cmd_enable(event, raw, kw):
+    if not is_group_admin(event):
+        return _require_group_admin(event)
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "pseudo", True)
         send_message(event, "AI 对话已在本群开启")
@@ -2480,6 +3638,8 @@ def _cmd_enable(event, raw, kw):
 
 
 def _cmd_disable(event, raw, kw):
+    if not is_group_admin(event):
+        return _require_group_admin(event)
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "pseudo", False)
         send_message(event, "AI 对话已在本群关闭")
@@ -2592,6 +3752,8 @@ def _set_chat_mode(event, mode):
 
 def _cmd_mode_pseudo(event, raw, kw):
     """开启伪人模式（群聊=本群，私聊=全局）"""
+    if not is_group_admin(event):
+        return _require_group_admin(event)
     scope = _set_chat_mode(event, "pseudo")
     send_message(event, msg("mode_on", "已开启伪人模式：被 @、叫名字、被回复、随机接话都会回") + f"（{scope}）")
     return True
@@ -2599,6 +3761,8 @@ def _cmd_mode_pseudo(event, raw, kw):
 
 def _cmd_mode_normal(event, raw, kw):
     """关闭伪人模式（群聊=本群，私聊=全局）"""
+    if not is_group_admin(event):
+        return _require_group_admin(event)
     scope = _set_chat_mode(event, "normal")
     send_message(event, msg("mode_off", "已切回普通模式：只认 @ 和叫名字") + f"（{scope}）")
     return True
@@ -2647,15 +3811,51 @@ def _cmd_clear_all(event, raw, kw):
     return True
 
 
+def _cmd_remember(event, raw, kw):
+    content = (raw or "")[len(kw):].strip(" ：:，,")
+    if not content:
+        send_message(event, "用法：记住 <内容>，例如：记住 我喜欢猫")
+        return True
+    remember_fact(event.get("user_id"), content, kind="fact",
+                  scope=_memory_scope(event), source="command")
+    send_message(event, "记住了：" + content[:80])
+    return True
+
+
+def _cmd_forget(event, raw, kw):
+    content = (raw or "")[len(kw):].strip(" ：:，,")
+    n = forget_user_memories(event.get("user_id"), content)
+    if n:
+        send_message(event, f"已忘记 {n} 条记忆。")
+    else:
+        send_message(event, "没有找到匹配的记忆。")
+    return True
+
+
+def _cmd_my_memory(event, raw, kw):
+    entries = get_user_memories(event.get("user_id"), scope=_memory_scope(event))
+    if not entries:
+        send_message(event, "我还没有记住关于你的事情。")
+        return True
+    lines = [f"关于你的记忆（{len(entries)} 条）："]
+    for e in entries[-15:]:
+        lines.append("· " + e["text"])
+    send_message(event, "\n".join(lines))
+    return True
+
+
 # 注册指令：名称 / 触发词 / 描述 / 处理函数 / 权限 / 匹配方式
-registry.register("开启伪人（模式）", [cmd("mode_on", "开启伪人模式")], "把对话模式切到伪人模式（@/唤醒词/被回复/随机接话都会回）", _cmd_mode_pseudo, master_only=True)
-registry.register("关闭伪人（模式）", [cmd("mode_off", "关闭伪人模式")], "把对话模式切回普通模式（只认 @/唤醒词，仍保留续接窗口）", _cmd_mode_normal, master_only=True)
-registry.register("开启AI对话", [cmd("enable", "开启AI对话")], "开启 AI 对话（群内=本群，私聊=全局）", _cmd_enable, master_only=True, kind="suffix")
-registry.register("关闭AI对话", [cmd("disable", "关闭AI对话")], "关闭 AI 对话（群内=本群，私聊=全局）", _cmd_disable, master_only=True, kind="suffix")
+registry.register("开启伪人（模式）", [cmd("mode_on", "开启伪人模式")], "把对话模式切到伪人模式（@/唤醒词/被回复/随机接话都会回）", _cmd_mode_pseudo, master_only=False)
+registry.register("关闭伪人（模式）", [cmd("mode_off", "关闭伪人模式")], "把对话模式切回普通模式（只认 @/唤醒词，仍保留续接窗口）", _cmd_mode_normal, master_only=False)
+registry.register("开启AI对话", [cmd("enable", "开启AI对话")], "开启 AI 对话（群内=本群，私聊=全局）", _cmd_enable, master_only=False, kind="suffix")
+registry.register("关闭AI对话", [cmd("disable", "关闭AI对话")], "关闭 AI 对话（群内=本群，私聊=全局）", _cmd_disable, master_only=False, kind="suffix")
 registry.register("模型列表", [cmd("model_list", "模型列表"), cmd("model_list_alt", "模型"), cmd("model_list_alt2", "查看模型")], "查看模型库（图片卡片）", _cmd_model_list, master_only=True)
 registry.register("切换模型", [cmd("switch_model", "切换模型")], "切换模型库里的模型（切换模型 <显示名>）", _cmd_switch_model, master_only=True, kind="prefix")
 registry.register("查看当前模型", [cmd("current_model", "当前模型"), cmd("current_model_alt", "用什么模型")], "查看当前使用的 AI 模型", _cmd_current_model, master_only=True)
 registry.register("切换对话模式", [cmd("set_mode", "切换模式")], "在普通模式（只认 @/唤醒词）与伪人模式（+被回复+随机接话）之间切换", _cmd_set_mode, master_only=True, kind="prefix")
+registry.register("记住", [cmd("remember", "记住")], "记住一条关于你的信息（记住 <内容>）", _cmd_remember, master_only=False, kind="prefix")
+registry.register("忘记", [cmd("forget", "忘记")], "忘记关于你的信息（忘记 [关键词]）", _cmd_forget, master_only=False, kind="prefix")
+registry.register("查看我的记忆", [cmd("my_memory", "查看我的记忆"), cmd("my_memory_alt", "我的记忆")], "查看 AI 记住的关于你的信息", _cmd_my_memory, master_only=False)
 registry.register("清除会话历史", [cmd("clear_history", "清除历史"), cmd("clear_history_alt", "清空历史"), cmd("clear_history_alt2", "清空记忆")], "清除当前会话的对话历史", _cmd_clear_history, master_only=True)
 registry.register("清除所有历史", [cmd("clear_all", "清除所有历史"), cmd("clear_all_alt", "清空所有历史"), cmd("clear_all_alt2", "清空所有记忆")], "清除全部会话的对话历史", _cmd_clear_all, master_only=True)
 
@@ -3028,6 +4228,94 @@ def _reset_acc(event):
         pass
 
 
+# ============ 指令白名单：命令类消息不交给 AI ============
+_CMD_WH_CACHE = {"key": None, "words": frozenset()}
+# 别家插件里写死的指令（不读配置）
+_CMD_WH_FIXED = {
+    # 视频解析
+    "开启视频解析", "关闭视频解析", "B站登录", "b站登录", "看视频", "清理视频缓存",
+    # JM
+    "jm", "jm详情", "jm更新", "开启jm下载", "关闭jm下载",
+    # 结婚（marry_config.json 的 commands 常为空，取的是插件内默认值）
+    "开启结婚", "关闭结婚", "设置结婚概率", "设置离婚CD",
+    "娶群友", "嫁群友", "娶", "嫁", "闹离婚", "我的对象",
+    # 状态 / 绑定
+    "#状态", "绑定群号", "绑定QQ", "我的ID",
+    # 本插件自己的指令（正常会被更早的 registry.dispatch 吃掉，这里兜底）
+    "开启AI对话", "关闭AI对话", "开启伪人模式", "关闭伪人模式",
+    "切换模式", "切换模型", "模型列表", "模型", "查看模型", "当前模型",
+    "清历史", "清空历史", "记住", "忘记", "查看我的记忆", "我的记忆",
+}
+
+
+def _cmd_wh_files():
+    import os
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return [os.path.join(base, "data", f) for f in
+            ("wordlib_config.json", "marry_config.json", "jm_downloader_config.json")], \
+           os.path.join(base, "config.json")
+
+
+def _cmd_wh_words():
+    """从各插件配置实时拼白名单（缓存按文件 mtime 失效）。"""
+    import os
+    import json
+    data_files, cfg_file = _cmd_wh_files()
+    key = []
+    for f in data_files + [cfg_file]:
+        try:
+            st = os.stat(f)
+            key.append((f, st.st_mtime_ns, st.st_size))
+        except OSError:
+            key.append((f, 0, 0))
+    key = tuple(key)
+    if _CMD_WH_CACHE["key"] == key:
+        return _CMD_WH_CACHE["words"]
+    words = set(_CMD_WH_FIXED)
+    for f in data_files:
+        try:
+            with open(f, encoding="utf-8") as fh:
+                cmds = (json.load(fh) or {}).get("commands") or {}
+        except Exception:
+            continue
+        if isinstance(cmds, dict):
+            for v in cmds.values():
+                if isinstance(v, str) and v.strip():
+                    words.add(v.strip())
+    try:
+        with open(cfg_file, encoding="utf-8") as fh:
+            cfg = json.load(fh) or {}
+        st = str(cfg.get("STATUS_COMMAND") or "").strip()
+        if st:
+            words.add(st)
+    except Exception:
+        pass
+    # 面板里手动追加的
+    extra = CONFIG.get("command_whitelist") or []
+    if isinstance(extra, str):
+        extra = [x for x in extra.replace("，", ",").split(",") if x.strip()]
+    if isinstance(extra, (list, tuple, set)):
+        for v in extra:
+            if isinstance(v, str) and v.strip():
+                words.add(v.strip())
+    words = frozenset(words)
+    _CMD_WH_CACHE.update(key=key, words=words)
+    return words
+
+
+def _is_command_whitelisted(text):
+    t = (text or "").strip().lstrip("/")
+    if not t:
+        return False
+    for w in _cmd_wh_words():
+        if not w:
+            continue
+        if t == w or t.startswith(w + " ") or t.startswith(w + "：") \
+                or t.startswith(w + "@") or t.startswith(w + "/"):
+            return True
+    return False
+
+
 def handle(event):
     """插件入口"""
     global _active_model, _primary_fail_time
@@ -3035,7 +4323,9 @@ def handle(event):
     if msg_type not in ["group", "private"]:
         return False
 
-    text = extract_text(event)
+    text = (extract_text(event) or "").strip()
+    # 官方平台指令菜单会插入「/开启AI对话」这类带斜杠的命令
+    text = text.lstrip("/")
     images = extract_images(event)
     user_id = event.get("user_id", 0)
     # 本条 @ 了谁（排除机器人自己）：extract_text 只拼 text 段，at 段会整个丢掉，
@@ -3057,26 +4347,35 @@ def handle(event):
     if _blocked:
         _switch_kw = {w for w in (cmd("enable", "开启AI对话"), cmd("disable", "关闭AI对话")) if w}
         _t = (text or "").strip()
-        if is_privileged(event) and any(_t == w or _t.endswith(w) for w in _switch_kw):
-            # 只放行开关指令，让主人能把插件重新打开
-            return bool(registry.dispatch(event, text, True, master_cmds_only=True))
+        if (is_privileged(event) or is_group_admin(event)) and \
+                any(_t == w or _t.endswith(w) for w in _switch_kw):
+            # 只放行开关指令，让主人/群管能把插件重新打开。
+            # ⚠ 不能 master_cmds_only=True：开启/关闭AI对话 是 master_only=False，
+            #   会被"仅主人指令"过滤掉 → 插件关了以后再也打不开（2026-12-03 反馈）。
+            return bool(registry.dispatch(event, text, True))
+        # 记忆管理不依赖 AI 开关
+        if any(_t.startswith(w) for w in ("记住", "忘记", "查看我的记忆", "我的记忆")):
+            return bool(registry.dispatch(event, text, True))
         return False
 
     # ===== 特权指令（开关类：主人 + 管理员，注册表统一分发） =====
     if registry.dispatch(event, text, is_privileged(event), master_cmds_only=True):
         return True
 
-    # ===== 管理指令（模型切换/历史清理：主人 + 管理员，需 @ 机器人触发） =====
-    if is_privileged(event) and is_at_me(event):
-        if registry.dispatch(event, text, True):
+    # ===== 管理指令（需 @ 机器人触发）：主人/管理员可跑全部；
+    # 群主/群管理员（is_group_admin）只放行 master_only=False 的指令（模式/插件开关/记忆），
+    # 模型切换、清历史等仍限主人/管理员。 =====
+    if (is_privileged(event) or is_group_admin(event)) and is_at_me(event):
+        if registry.dispatch(event, text, is_privileged(event)):
             return True
 
     if not text and not images:
         return False
 
-    # ===== 屏蔽词：其他插件的功能指令不当作闲聊，放行给对应插件 =====
-    # （视频解析等插件按字母序在本插件之后，若不放行会被私聊/触发逻辑拦截）
-    if text and any(_kw in text for _kw in ("B站登录", "b站登录", "开启视频解析", "关闭视频解析")):
+    # ===== 指令白名单：其他插件的功能指令不当作闲聊，放行给对应插件 =====
+    # （视频解析/JM/结婚/词库等插件按字母序在本插件之后，若不放行会被私聊/触发逻辑拦截）
+    if text and _is_command_whitelisted(text):
+        _log('debug', f'指令白名单放行: {text[:30]}')
         return False
     
     # ===== 护栏：本部署的 bot 之间不互相回话（防无限互聊烧配额）=====
@@ -3229,20 +4528,32 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
                        triggered=True, has_image=has_image, user_id=user_id)
 
         if clean_text and user_id:
-            extract_memory_from_interaction(user_id, clean_text)
+            extract_memory_from_interaction(user_id, clean_text,
+                                            scope=_memory_scope(event))
 
-        # 这条消息引用了别的消息？取回被引用的正文，一起交给模型（只取一层）
+        # 这条消息引用了别的消息？取回被引用的正文/原图，一起交给模型（只取一层）
         quoted = _quoted_content(event)
         _user_text = clean_text
+        _imgs = list(images or [])
         if quoted:
             print(f"[AI对话] 引用消息: {quoted['name']}({quoted['qq']}): {quoted['text'][:40]}")
+            _qimgs = [u for u in (quoted.get("images") or []) if u]
+            if _qimgs:
+                # 被引用的消息里是图片：把原图 URL 并进本次请求，否则模型只收到 "[图片]" 四个字
+                _imgs.extend(_qimgs)
+                _imgs = _imgs[:3]           # 本条 + 引用合计最多 3 张
+                print(f"[AI对话] 引用里带 {len(_qimgs)} 张原图，已随本条一起交给模型"
+                      f"（合计 {len(_imgs)} 张）")
             _extra = ""
             if trigger_kind == "random" and str(quoted.get("qq")) != str(event.get("self_id", "")):
                 # 随机接话时，这条是在回复别人 → 更不能当成在跟自己说话
                 _extra = (f"（另外：这条消息是在回复「{quoted['name']}({quoted['qq']})」的旧消息，"
                           f"是在跟那个人说话，不是对你说的）\n")
+            _hint = ("（被引用消息里的图片已作为原图附在本条消息中，可以直接看图回答）\n"
+                     if _qimgs else "")
             _user_text = (f"[引用的消息] {quoted['name']}({quoted['qq']}): {quoted['text']}\n"
                           f"（上一行是对方这次回复引用的旧消息，不是他现在说的话）\n"
+                          f"{_hint}"
                           f"{_extra}"
                           f"{clean_text}")
         if mentions:
@@ -3263,9 +4574,10 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
                     if prev_name:
                         print(f"[AI对话] 上一条是 {prev_name}({_prev_uid}) 说的")
 
-        response, error = call_ai(_user_text, context, images, user_id=user_id, event=event,
+        response, error = call_ai(_user_text, context, _imgs, user_id=user_id, event=event,
                                   trigger=trigger_kind, mentions=mentions, prev_name=prev_name,
-                                  mode=_chat_mode_for(event))
+                                  mode=_chat_mode_for(event),
+                                  web_search=bool(CONFIG.get("web_search_enabled", False)))
         if error:
             print(f"[AI对话] {error}")
             _notify_master(f"AI 调用失败（{get_session_key(event)}）：{error}", key=get_session_key(event))
@@ -3342,6 +4654,9 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
         # 回复真的发出去了，才落实好感度（wordlib 会按单次/每日上限再削一层）
         if _favor_delta:
             _apply_favor(event, user_id, _favor_delta)
+        # 表情包自动入库：AI 刚看过这些图且已回复 → 后台判定/打标/入库（不拖慢回复）
+        if images and CONFIG.get("sticker_autocollect", False):
+            _sticker_auto_collect_async(images)
     except Exception as e:
         print(f"[AI对话] AI处理异常: {e}")
         _notify_master(f"处理异常（{get_session_key(event)}）：{e}", key=get_session_key(event))

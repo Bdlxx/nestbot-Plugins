@@ -244,6 +244,7 @@ from utils.api import send_message
 from utils.config import get_config
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
 from utils.command_registry import CommandRegistry
+from utils.textcmd import command_text
 
 # ========== 路径 ==========
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1080,7 +1081,7 @@ def handle(event):
     if event.get("post_type") != "message":
         return False
 
-    raw = event.get("raw_message", "").strip()
+    raw = command_text(event)
     uid = event.get("user_id", 0)
     msg_type = event.get("message_type")
 

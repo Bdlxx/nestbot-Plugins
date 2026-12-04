@@ -51,6 +51,8 @@ class VideoContent(MediaContent):
     """视频封面"""
     duration: float = 0.0
     """时长 单位: 秒"""
+    cover_url: str | None = None
+    """封面原始 URL（markdown 卡片内嵌用；公网 https 不会过期）"""
 
     async def get_cover_path(self) -> Path | None:
         if self.cover is None:

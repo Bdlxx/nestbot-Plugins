@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import os
 import random
 import time
@@ -10,7 +11,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
-from utils.api import send_message
+from utils.api import (send_message, prefer_transport, official_bound,
+                       upload_markdown_image)
 from utils.config import get_config, get_master_qq, get_napcat_http, get_access_token
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
 from utils.command_registry import CommandRegistry
@@ -54,6 +56,113 @@ def _get_cache_dir():
         _CACHE_DIR = "/root/napcat2/cache/images"
     os.makedirs(_CACHE_DIR, exist_ok=True)
     return _CACHE_DIR
+
+def _public_avatar(avatar_url, qq):
+    """把头像下载到面板静态目录，返回自家公网 URL（官方拉 qlogo 不稳时用）。"""
+    try:
+        import os as _os
+        root = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+        outdir = _os.path.join(root, "web", "panel", "covers")
+        _os.makedirs(outdir, exist_ok=True)
+        out = _os.path.join(outdir, f"avatar_{qq}.jpg")
+        need = True
+        try:
+            from PIL import Image
+            if _os.path.isfile(out):
+                with Image.open(out) as im:
+                    need = min(im.size) < 100 or (im.format or "") != "JPEG"
+            if need:
+                r = requests.get(avatar_url, timeout=10,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+                r.raise_for_status()
+                from io import BytesIO
+                im = Image.open(BytesIO(r.content)).convert("RGB")
+                im.thumbnail((300, 300))
+                im.save(out, "JPEG", quality=90)
+                try:
+                    _os.chmod(out, 0o644)
+                except Exception:
+                    pass
+        except Exception:
+            if need:
+                r = requests.get(avatar_url, timeout=10,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+                r.raise_for_status()
+                with open(out, "wb") as f:
+                    f.write(r.content)
+        base = str(get_config("PANEL_PUBLIC_URL", "") or "https://bot.bdlxx.com").rstrip("/")
+        return f"{base}/panel/covers/avatar_{qq}.jpg"
+    except Exception as e:
+        plog("warn", f"头像转存失败，直接用原 URL: {e}")
+        return avatar_url
+
+
+def _marry_keyboard():
+    """卡片下方两个指令按钮：点后把「@依星 娶群友/闹离婚」填进输入框，按发送执行。"""
+    def btn(bid, label, command):
+        return {"id": bid,
+                "render_data": {"label": label, "style": 1},
+                "action": {"type": 2, "data": command, "enter": True,
+                           "permission": {"type": 2}}}
+    return {"content": {"rows": [
+        {"buttons": [btn("my_object", "我的对象", "我的对象"),
+                     btn("marry_at", "娶@", "娶 "),
+                     btn("marry_at_f", "嫁@", "嫁 ")]},
+        {"buttons": [btn("marry", "娶群友", "娶群友"),
+                     btn("divorce", "闹离婚", "闹离婚")]}]}}
+
+
+def _send_marry_card(event, text, avatar_url=""):
+    """官方可主动发送时发一条 markdown 卡（文字+可选头像+两个按钮）；否则返回 False。"""
+    try:
+        if not official_bound(event) or prefer_transport(event) != "official":
+            return False
+        content = str(text)
+        sender = event.get("sender") or {}
+        nick = str(sender.get("card") or sender.get("nickname") or "").strip()
+        if nick:
+            content = f"@{nick}\n{content}"
+        if avatar_url:
+            qq = ""
+            try:
+                m = re.search(r"nk=(\d+)", avatar_url)
+                qq = m.group(1) if m else ""
+            except Exception:
+                pass
+            img = _public_avatar(avatar_url, qq) if qq else avatar_url
+            # 官方素材上传：qqbot-media://image/v1/... 90 天滑动有效，避免外链过期
+            if qq and img.startswith("http"):
+                try:
+                    import os as _os
+                    root = _os.path.dirname(_os.path.dirname(_os.path.dirname(
+                        _os.path.abspath(__file__))))
+                    fp = _os.path.join(root, "web", "panel", "covers", f"avatar_{qq}.jpg")
+                    with open(fp, "rb") as f:
+                        ref = upload_markdown_image(f.read())
+                    if ref:
+                        img = ref
+                except Exception as e:
+                    plog("warn", f"头像上传官方素材失败，继续用面板图床: {e}")
+            content += f"\n\n![头像 #200px #200px]({img})"
+        send_message(event, [{"type": "markdown",
+                              "data": {"content": content,
+                                       "keyboard": _marry_keyboard()}}])
+        return True
+    except Exception as e:
+        plog("warn", f"发送结婚 markdown 卡失败，回退普通消息: {e}")
+        return False
+
+
+def _reply(event, message):
+    """结婚插件所有回复：官方可发时统一走带按钮的 markdown 卡片，否则原样发送。"""
+    if isinstance(message, str) and prefer_transport(event) == "official":
+        try:
+            if _send_marry_card(event, message):
+                return True
+        except Exception as e:
+            plog("warn", f"结婚卡片发送失败，回退普通消息: {e}")
+    return send_message(event, message)
+
 
 def cache_avatar(avatar_url, qq):
     """下载头像到 NapCat 缓存目录，返回容器内路径；失败则返回原 URL"""
@@ -461,26 +570,42 @@ def is_privileged(user_id):
     return is_master(user_id) or is_admin(user_id)
 
 def extract_at(event):
+    """取第一个「被 @ 的人」；跳过机器人自己（官方/NapCat 都会把机器人放进 at 段）。"""
+    skip = {"all", "0"}
+    try:
+        skip.add(str(event.get("self_id") or ""))
+    except Exception:
+        pass
+    for key in ("BOT_QQ",):
+        try:
+            v = get_config(key, "")
+            if v:
+                skip.add(str(v))
+        except Exception:
+            pass
+    # 双接入：官方机器人 QQ / openid、NapCat 机器人 QQ
+    skip.update({"4016403846", "6198073197416826962",
+                 "CA6D7755B6E355B1C028AB790915273A"})
     for seg in event.get("message", []):
-        if seg.get("type") == "at":
-            qq = seg.get("data", {}).get("qq")
-            if qq:
-                if qq == "all":
-                    continue
-                return int(qq)
+        if seg.get("type") != "at":
+            continue
+        qq = str((seg.get("data") or {}).get("qq") or "")
+        if not qq or qq in skip or not qq.isdigit():
+            continue
+        return int(qq)
     return None
 
 def handle_marriage(event, target_qq=None, mode="娶"):
     if event.get("message_type") != "group":
-        send_message(event, rep("only_group", "该功能只能在群内使用。"))
+        _reply(event, rep("only_group", "该功能只能在群内使用。"))
         return True
 
-    user_id = event.get("user_id")
+    user_id = str(event.get("user_id") or "")
     group_id = event.get("group_id")
 
     members = get_group_members(group_id)
     if not members:
-        send_message(event, rep("no_members", "无法获取群成员列表，请稍后再试。"))
+        _reply(event, rep("no_members", "无法获取群成员列表，请稍后再试。"))
         return True
 
     marriage_data = load_marriage()
@@ -492,44 +617,46 @@ def handle_marriage(event, target_qq=None, mode="娶"):
         marriage_data[group_key][today] = {}
 
     if str(user_id) in marriage_data[group_key][today]:
-        send_message(event, rep("already_married", "你今天已经有对象了，不能再次结婚。"))
+        _reply(event, rep("already_married", "你今天已经有对象了，不能再次结婚。"))
         return True
 
     if target_qq is None:
         occupied = set(marriage_data[group_key][today].keys())
-        available = [m for m in members if m.get("user_id") != user_id and str(m.get("user_id")) not in occupied]
+        available = [m for m in members
+                     if str(m.get("user_id")) != user_id
+                     and str(m.get("user_id")) not in occupied]
         if not available:
-            send_message(event, rep("no_one_left", "群内所有其他成员今天都有对象了，明天再试吧。"))
+            _reply(event, rep("no_one_left", "群内所有其他成员今天都有对象了，明天再试吧。"))
             return True
         target = random.choice(available)
         target_qq = target.get("user_id")
         target_nick = target.get("nickname", "")
     else:
         if target_qq == user_id:
-            send_message(event, rep("self_marry", "不能娶/嫁自己哦。"))
+            _reply(event, rep("self_marry", "不能娶/嫁自己哦。"))
             return True
         target_info = next((m for m in members if m.get("user_id") == target_qq), None)
         if not target_info:
-            send_message(event, rep("not_in_group", "对方不在本群，无法结婚。"))
+            _reply(event, rep("not_in_group", "对方不在本群，无法结婚。"))
             return True
         target_nick = target_info.get("nickname", "")
         if str(target_qq) in marriage_data[group_key][today]:
-            send_message(event, rep("target_married", "对方今天已经有对象了，不能娶/嫁。"))
+            _reply(event, rep("target_married", "对方今天已经有对象了，不能娶/嫁。"))
             return True
 
     success_rate = setting("success_rate", 80)
     if random.randint(1, 100) > success_rate:
-        send_message(event, rep("failed", "表白失败，对方拒绝了你的求婚。"))
+        _reply(event, rep("failed", "表白失败，对方拒绝了你的求婚。"))
         return True
 
     marriage_data = load_marriage()
     marriage_data.setdefault(group_key, {}).setdefault(today, {})
 
     if str(user_id) in marriage_data[group_key][today]:
-        send_message(event, rep("just_married", "你刚刚已经结婚了，请稍后再试。"))
+        _reply(event, rep("just_married", "你刚刚已经结婚了，请稍后再试。"))
         return True
     if str(target_qq) in marriage_data[group_key][today]:
-        send_message(event, rep("target_just_married", "对方刚刚有了对象，请稍后再试。"))
+        _reply(event, rep("target_just_married", "对方刚刚有了对象，请稍后再试。"))
         return True
 
     marriage_data[group_key][today][str(user_id)] = {"qq": target_qq, "mode": mode}
@@ -539,6 +666,12 @@ def handle_marriage(event, target_qq=None, mode="娶"):
 
     avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={target_qq}&s=640"
     avatar_file = cache_avatar(avatar_url, target_qq)
+    if mode == "娶":
+        line = f"恭喜你！今天你娶了老婆 {target_nick}({target_qq})，祝你们幸福！"
+    else:
+        line = f"恭喜你！今天你嫁给了老公 {target_nick}({target_qq})，祝你们幸福！"
+    if _send_marry_card(event, line, avatar_url):
+        return True
     if mode == "娶":
         msg_segments = [
             {"type": "at", "data": {"qq": str(user_id)}},
@@ -553,14 +686,14 @@ def handle_marriage(event, target_qq=None, mode="娶"):
             {"type": "image", "data": {"file": avatar_file}},
             {"type": "text", "data": {"text": " 祝你们幸福！"}}
         ]
-    send_message(event, msg_segments)
+    _reply(event, msg_segments)
     return True
 
 def handle_divorce(event):
     user_id = event.get("user_id")
     group_id = event.get("group_id")
     if not group_id:
-        send_message(event, rep("only_group", "该功能只能在群内使用。"))
+        _reply(event, rep("only_group", "该功能只能在群内使用。"))
         return True
 
     cd_data = load_cd()
@@ -569,18 +702,18 @@ def handle_divorce(event):
         remaining = user_cd - time.time()
         hours = int(remaining // 3600)
         minutes = int((remaining % 3600) // 60)
-        send_message(event, rep("divorce_cooldown", "你刚刚离过婚，请等待 {hours} 小时 {minutes} 分钟后再离婚。", hours=hours, minutes=minutes))
+        _reply(event, rep("divorce_cooldown", "你刚刚离过婚，请等待 {hours} 小时 {minutes} 分钟后再离婚。", hours=hours, minutes=minutes))
         return True
 
     marriage_data = load_marriage()
     today = get_today_key()
     group_key = str(group_id)
     if group_key not in marriage_data or today not in marriage_data[group_key]:
-        send_message(event, rep("no_divorce", "你今天都没有对象，离什么婚？"))
+        _reply(event, rep("no_divorce", "你今天都没有对象，离什么婚？"))
         return True
 
     if str(user_id) not in marriage_data[group_key][today]:
-        send_message(event, rep("no_divorce", "你今天都没有对象，离什么婚？"))
+        _reply(event, rep("no_divorce", "你今天都没有对象，离什么婚？"))
         return True
 
     partner = marriage_data[group_key][today][str(user_id)]
@@ -593,21 +726,22 @@ def handle_divorce(event):
     cd_data[str(user_id)] = time.time() + setting("divorce_cd_hours", 24) * 3600
     save_cd(cd_data)
 
-    send_message(event, rep("divorce_success", "离婚成功，你可以重新开始新的恋情了。"))
+    divorce_text = rep("divorce_success", "离婚成功，你可以重新开始新的恋情了。")
+    _reply(event, divorce_text)
     return True
 
 def handle_my_object(event):
     user_id = event.get("user_id")
     group_id = event.get("group_id")
     if not group_id:
-        send_message(event, rep("only_group", "该功能只能在群内使用。"))
+        _reply(event, rep("only_group", "该功能只能在群内使用。"))
         return True
 
     marriage_data = load_marriage()
     today = get_today_key()
     group_key = str(group_id)
     if group_key not in marriage_data or today not in marriage_data[group_key] or str(user_id) not in marriage_data[group_key][today]:
-        send_message(event, rep("no_object", "你今天还没有对象哦。"))
+        _reply(event, rep("no_object", "你今天还没有对象哦。"))
         return True
 
     target_qq = marriage_data[group_key][today][str(user_id)]
@@ -617,7 +751,8 @@ def handle_my_object(event):
     else:
         mode = "娶"
     members = get_group_members(group_id)
-    target_info = next((m for m in members if m.get("user_id") == int(target_qq)), None)
+    target_info = next((m for m in members
+                        if str(m.get("user_id")) == str(target_qq)), None)
     target_nick = target_info.get("nickname", "") if target_info else "未知"
 
     caller_role = "老公" if mode == "娶" else "老婆"
@@ -625,21 +760,24 @@ def handle_my_object(event):
 
     avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={target_qq}&s=640"
     avatar_file = cache_avatar(avatar_url, target_qq)
+    line = f"今天你的{partner_role}是 {target_nick}({target_qq})"
+    if _send_marry_card(event, line, avatar_url):
+        return True
     msg_segments = [
         {"type": "at", "data": {"qq": str(user_id)}},
         {"type": "text", "data": {"text": f" 今天你的{partner_role}是 {target_nick}({target_qq}) "}},
         {"type": "image", "data": {"file": avatar_file}}
     ]
-    send_message(event, msg_segments)
+    _reply(event, msg_segments)
     return True
 
 def handle_set_prob(event):
     if not is_privileged(event.get("user_id")):
-        send_message(event, rep("master_only", "只有主人或管理员才能设置概率。"))
+        _reply(event, rep("master_only", "只有主人或管理员才能设置概率。"))
         return True
     parts = event.get("raw_message", "").split()
     if len(parts) != 2:
-        send_message(event, rep("format_prob", "格式错误：设置结婚概率 数字"))
+        _reply(event, rep("format_prob", "格式错误：设置结婚概率 数字"))
         return True
     try:
         rate = int(parts[1])
@@ -647,20 +785,20 @@ def handle_set_prob(event):
             _l()
             _CFG.setdefault("settings", {})["success_rate"] = rate
             _save()
-            send_message(event, rep("prob_set", "结婚成功率已设置为 {rate}%", rate=rate))
+            _reply(event, rep("prob_set", "结婚成功率已设置为 {rate}%", rate=rate))
         else:
-            send_message(event, rep("prob_range", "概率必须在0-100之间。"))
+            _reply(event, rep("prob_range", "概率必须在0-100之间。"))
     except:
-        send_message(event, rep("not_number", "请输入数字。"))
+        _reply(event, rep("not_number", "请输入数字。"))
     return True
 
 def handle_set_cd(event):
     if not is_privileged(event.get("user_id")):
-        send_message(event, rep("master_only_cd", "只有主人或管理员才能设置CD。"))
+        _reply(event, rep("master_only_cd", "只有主人或管理员才能设置CD。"))
         return True
     parts = event.get("raw_message", "").split()
     if len(parts) != 2:
-        send_message(event, rep("format_cd", "格式错误：设置离婚CD 小时"))
+        _reply(event, rep("format_cd", "格式错误：设置离婚CD 小时"))
         return True
     try:
         hours = float(parts[1])
@@ -668,11 +806,11 @@ def handle_set_cd(event):
             _l()
             _CFG.setdefault("settings", {})["divorce_cd_hours"] = hours
             _save()
-            send_message(event, rep("cd_set", "离婚CD已设置为 {hours} 小时", hours=hours))
+            _reply(event, rep("cd_set", "离婚CD已设置为 {hours} 小时", hours=hours))
         else:
-            send_message(event, rep("cd_non_neg", "CD必须是非负数。"))
+            _reply(event, rep("cd_non_neg", "CD必须是非负数。"))
     except:
-        send_message(event, rep("not_number", "请输入数字。"))
+        _reply(event, rep("not_number", "请输入数字。"))
     return True
 
 # ============ 指令注册表（集中定义，一眼可读）============
@@ -682,22 +820,22 @@ registry = CommandRegistry("结婚")
 def _cmd_enable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "marry", True)
-        send_message(event, "结婚已在本群开启")
+        _reply(event, "结婚已在本群开启")
     else:
         _CFG.setdefault("settings", {})["enabled"] = True
         _save()
-        send_message(event, "结婚已开启")
+        _reply(event, "结婚已开启")
     return True
 
 
 def _cmd_disable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "marry", False)
-        send_message(event, "结婚已在本群关闭")
+        _reply(event, "结婚已在本群关闭")
     else:
         _CFG.setdefault("settings", {})["enabled"] = False
         _save()
-        send_message(event, "结婚已关闭")
+        _reply(event, "结婚已关闭")
     return True
 
 
@@ -761,6 +899,12 @@ def handle(event):
         return False
 
     raw_msg = event.get("raw_message", "").strip()
+    # 按钮点后是「@依星 娶群友」，去掉开头的 @机器人 再匹配指令
+    # 官方/NapCat 的 raw_message 里 @ 可能是 [CQ:at,qq=...] 文本，不是真 at 段
+    raw_msg = re.sub(r"^(?:\[CQ:at,[^\]]+\]\s*)+", "", raw_msg).strip()
+    raw_msg = re.sub(r"^@\S+\s*", "", raw_msg).strip()
+    if any(k in raw_msg for k in ("我的对象", "娶", "嫁", "离婚")):
+        plog("info", f"收到命令 raw={raw_msg!r} gid={event.get('group_id')} uid={event.get('user_id')}")
     user_id = event.get("user_id")
 
     _l()
@@ -777,5 +921,7 @@ def handle(event):
     # 玩家指令（娶/嫁/离婚/我的对象，注册表统一分发）
     if registry.dispatch(event, raw_msg, is_privileged(user_id)):
         return True
+    if any(k in raw_msg for k in ("我的对象", "娶", "嫁", "离婚")):
+        plog("warn", f"命令未匹配 raw={raw_msg!r}")
     return False
 

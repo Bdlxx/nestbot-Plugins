@@ -128,6 +128,33 @@ def extract_text_from_event(event) -> str:
     return text
 
 
+def matches_supported_link(text: str) -> bool:
+    """快速判断文本里有没有受支持的平台链接（不初始化解析核心、不下载）。
+
+    宿主用它来决定"要不要把这条消息交给解析器"——交给之后是异步跑的，
+    这样事件线程不会被下载/合并卡住（2026-12-01：解析期间其它消息（包括
+    「看视频」回复）会被阻塞几十秒到几分钟）。
+    """
+    text = str(text or "")
+    if not text:
+        return False
+    try:
+        from video_parser_core.parsers.base import BaseParser
+        import re as _re
+        for cls in BaseParser.get_all_subclass():
+            for kw, pat in getattr(cls, "_key_patterns", []) or []:
+                if kw not in text:
+                    continue
+                try:
+                    if _re.search(pat, text):
+                        return True
+                except Exception:
+                    continue
+        return False
+    except Exception:
+        return None      # 匹配器自身不可用 → 调用方退回旧的同步路径
+
+
 def handle_parse(event: dict):
     """同步入口：解析并发送。
     返回：

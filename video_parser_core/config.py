@@ -33,6 +33,10 @@ class PluginConfig:
         # 下载
         self.download_retry_times = 3
         self.download_timeout = 60
+        # 首字节/读超时：连接建立后超过该秒数收不到任何字节就判"卡死"快速重试。
+        # 不限制总时长 —— 大文件慢速但持续有数据不受影响（2026-12-01 起步卡 8 分钟问题）
+        self.download_sock_read = 30
+        self.download_connect = 15
         self.source_max_size = 300      # MB
         self.max_duration = 60 * 60     # 秒
         self.max_size = 300             # MB（兼容旧字段）
@@ -122,6 +126,10 @@ class PluginConfig:
         self.cookies: dict[str, str] = {}
         self.timezone = "Asia/Shanghai"
 
+        # B站 Cookie 自动刷新：内置 bilibili-api 优先，失败回退外部接口（闲鱼/自建 Worker）
+        self.bili_refresh_api_url = "https://apii.xianyuw.cn/api/v1/bili-cookie-refresh"
+        self.bili_refresh_api_key = ""
+
     # 兼容原 blacklist 会话接口（简化：全平台统一）
     def add_blacklist(self, umo: str):
         if umo not in self.blacklist:
@@ -164,6 +172,8 @@ class PluginConfig:
             "download_max_duration": ("max_duration", 3600),
             "forward_threshold": ("forward_threshold", 4),
             "common_timeout": ("common_timeout", 60),
+            "download_sock_read": ("download_sock_read", 30),
+            "download_connect": ("download_connect", 15),
         }
         for src, (dst, default) in int_map.items():
             if src in data:
@@ -187,6 +197,8 @@ class PluginConfig:
         # 字符串映射
         str_map = {
             "proxy": "proxy",
+            "bili_refresh_api_url": "bili_refresh_api_url",
+            "bili_refresh_api_key": "bili_refresh_api_key",
         }
         for src, dst in str_map.items():
             if src in data and data[src]:

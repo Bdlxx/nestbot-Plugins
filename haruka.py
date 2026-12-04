@@ -726,8 +726,27 @@ class _BiliClient:
             self._apply_cookie(self._session)
             return self._session
 
+    @staticmethod
+    def _shared_cookie() -> dict:
+        """共享 cookie 池里的 B站登录态（与视频解析同一份，扫码登录都写这里）。"""
+        repo = os.environ.get("ASTERCORE_HOME") or os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))))
+        path = os.path.join(repo, "data", "cookies", "bilibili_credential.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f) or {}
+        except Exception:
+            return {}
+        keys = ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5",
+                "buvid3", "buvid4", "sid", "b_nut", "bsource", "_uuid")
+        return {k: str(d[k]) for k in keys if d.get(k)}
+
     def _apply_cookie(self, session):
         cookie = str(cfgv("net.cookie", "") or "").strip()
+        if not cookie:
+            # 没单独配就共用视频解析的 B站登录态
+            shared = self._shared_cookie()
+            cookie = "; ".join(f"{k}={v}" for k, v in shared.items())
         if cookie != self._cookie_sig:
             # 配置里的 cookie 变了（含清空）：先丢掉旧 cookie，再按新值重设
             try:
@@ -937,6 +956,67 @@ def _first_pic_src(items):
     return ""
 
 
+def _pics_src(items, limit=3):
+    """从 pics/items 列表里取前 limit 个图片 URL"""
+    out = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        for key in ("src", "url"):
+            value = item.get(key)
+            if value:
+                out.append(str(value))
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+_IMG_SIZE_CACHE = {}
+
+
+def _img_size(url, timeout=8):
+    """下载图片测尺寸（官方 markdown 图片必须带 #宽px #高px，否则只显示 alt）。
+
+    拿不到就返回 None，卡片里就不放这张图（不影响文字/按钮）。
+    """
+    url = str(url or "")
+    if not url:
+        return None
+    if url in _IMG_SIZE_CACHE:
+        return _IMG_SIZE_CACHE[url]
+    try:
+        import requests
+        from io import BytesIO
+        from PIL import Image
+        resp = requests.get(url, timeout=timeout, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Referer": "https://www.bilibili.com/",
+        })
+        resp.raise_for_status()
+        im = Image.open(BytesIO(resp.content))
+        w, h = im.size
+        if w and h and w > 640:                 # 太宽就按比例缩到 640，省流量也不撑版面
+            h = int(h * 640 / w)
+            w = 640
+        size = (int(w), int(h))
+        if len(_IMG_SIZE_CACHE) > 200:
+            _IMG_SIZE_CACHE.clear()
+        _IMG_SIZE_CACHE[url] = size
+        return size
+    except Exception:
+        _IMG_SIZE_CACHE[url] = None
+        return None
+
+
+def _img_tag(url):
+    size = _img_size(url)
+    if not size:
+        return ""
+    return f"![图片 #{size[0]}px #{size[1]}px]({url})"
+
+
 def normalize_dynamic_full(item):
     """完整动态接口的一条 item → 统一结构；无法识别返回 None"""
     if not isinstance(item, dict):
@@ -978,6 +1058,18 @@ def normalize_dynamic_full(item):
         cover = cover or str(common.get("cover") or "")
         title = title or str(common.get("title") or "").strip()
 
+    covers = []
+    if isinstance(opus, dict):
+        covers += _pics_src(opus.get("pics"))
+    if isinstance(draw, dict):
+        covers += _pics_src(draw.get("items"))
+    if isinstance(article, dict):
+        covers += [str(x) for x in (article.get("covers") or []) if x]
+    if isinstance(archive, dict) and archive.get("cover"):
+        covers.append(str(archive["cover"]))
+    covers = [c for c in dict.fromkeys(covers) if c][:3]
+    if not covers and cover:
+        covers = [cover]
     return {
         "id": dynamic_id,
         "uid": str(author.get("mid") or ""),
@@ -987,6 +1079,7 @@ def normalize_dynamic_full(item):
         "title": title,
         "text": text,
         "cover": cover,
+        "covers": covers,
         "url": f"https://t.bilibili.com/{dynamic_id}",
         "ts": int(author.get("pub_ts") or 0),
     }
@@ -1212,6 +1305,91 @@ def _wait_ws_ready(timeout=10.0):
         pass
 
 
+_OFFICIAL_GROUPS_CACHE = {"ts": 0.0, "ids": set()}
+
+
+def _official_group_ids() -> set:
+    """官方机器人已绑定的群号（qq_bindings.json，60 秒缓存）。
+
+    B站推送卡片只在官方在群的会话用：NapCat-only 群继续走原来的文本+图片，
+    否则卡片会被投递器降级成纯文本（没图、没链接按钮）——2026-12-02 用户反馈。
+    """
+    now = time.time()
+    cache = _OFFICIAL_GROUPS_CACHE
+    if cache["ts"] and now - cache["ts"] < 60:
+        return cache["ids"]
+    ids = set()
+    try:
+        inst = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(inst, "data", "qq_bindings.json")
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh) or {}
+        for _oid, g in (d.get("groups") or {}).items():
+            gid = str((g or {}).get("group_id") or "")
+            if gid:
+                ids.add(gid)
+    except Exception:
+        pass
+    cache["ts"] = now
+    cache["ids"] = ids
+    return ids
+
+
+def _use_card(target) -> bool:
+    """这个推送目标用不用 markdown 卡片（仅双接入 + 官方在群 + 群聊）。"""
+    if not _has_router():
+        return False
+    kind, ident = target
+    if kind != "group":
+        return False
+    try:
+        from utils.group_state import official_in_group
+        return official_in_group(str(ident))
+    except Exception:
+        return str(ident) in _official_group_ids()
+
+
+def _has_router():
+    """是否装了投递器（双接入）：装了才用官方 markdown 卡片，否则保持原来的文本推送。"""
+    try:
+        from utils.api import has_send_router
+        return bool(has_send_router())
+    except Exception:
+        return False
+
+
+def _now_str():
+    return time.strftime("%m-%d %H:%M", time.localtime())
+
+
+def _markdown_push(headline, meta, body, url, label, images=None):
+    """B站推送的官方 markdown 卡片：标题（订阅名）/ 时间·分区 / 内容 / 底部跳转按钮。
+
+    action.type=0 是「跳转按钮」，data 就是链接，点了直接打开；
+    按钮 id 每张卡不同（之前用固定 id，客户端会回填旧按钮的数据）。
+    """
+    lines = [f"### {headline}"]
+    if meta:
+        lines.append(f"> {meta}")
+    if body:
+        body = "\n".join("> " + ln for ln in str(body).splitlines() if ln.strip())
+        if body:
+            lines.append(body)
+    for pic in (images or [])[:3]:
+        tag = _img_tag(pic)          # 官方 markdown 图片必须带 #宽px #高px
+        if tag:
+            lines.append(tag)
+    kb = {"content": {"rows": [{"buttons": [{
+        "id": f"bili_{int(time.time())}_{abs(hash(str(url))) % 100000}",
+        "render_data": {"label": label, "visited_label": label, "style": 1},
+        "action": {"type": 0, "data": str(url),
+                   "permission": {"type": 2},
+                   "unsupport_tips": f"请在浏览器打开：{url}"},
+    }]}]}}
+    return {"type": "markdown",
+            "data": {"content": "\n\n".join(lines), "keyboard": kb}}
+
+
 def _send_push(target, segments):
     """主动推送（没有触发事件，自己拼一个最小事件给 utils.api）
 
@@ -1279,9 +1457,17 @@ def push_live_on(uid, info, name=None):
         segments = []
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
-        segments.append(_text_segment(text))
-        if cover:
-            segments.append(_image_segment(cover))
+        if _use_card(target):
+            # 双接入：官方 markdown 卡片（标题=订阅名，正文=标题，底部跳转按钮）
+            segments.append(_markdown_push(
+                f"{name} 开播了",
+                f"{_now_str()} · {_live_area(info)}",
+                str(info.get("title") or ""),
+                url, "进入直播间", images=[cover] if cover else None))
+        else:
+            segments.append(_text_segment(text))
+            if cover:
+                segments.append(_image_segment(cover))
         _send_push(target, segments)
         sent += 1
     if sent:
@@ -1305,7 +1491,14 @@ def push_live_off(uid, info, since=0, name=None):
     for target, _sub in _store.targets_for(uid, "live"):
         if not target_ok(target):
             continue
-        _send_push(target, [_text_segment(text)])
+        if _use_card(target):
+            seg = _markdown_push(
+                f"{name} 下播了",
+                f"{_now_str()} · {duration or '时长未知'}",
+                "", _live_url(info), "打开直播间")
+            _send_push(target, [seg])
+        else:
+            _send_push(target, [_text_segment(text)])
         sent += 1
     if sent:
         _plog("info", f"下播推送：{name}（{uid}）→ {sent} 个位置")
@@ -1336,10 +1529,17 @@ def push_dynamic(uid, item):
         segments = []
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
-        segments.append(_text_segment(text))
-        if cover:
-            segments.append(_image_segment(cover))
-        _send_push(target, segments)
+        if _use_card(target):
+            seg = _markdown_push(
+                f"{name} {item.get('kind') or '发布了新动态'}",
+                _now_str(), body, item.get("url") or "https://t.bilibili.com/", "查看动态",
+                images=item.get("covers") or ([cover] if cover else None))
+            _send_push(target, [seg])
+        else:
+            segments.append(_text_segment(text))
+            if cover:
+                segments.append(_image_segment(cover))
+            _send_push(target, segments)
         sent += 1
     if sent:
         _plog("info", f"动态推送：{name}（{uid}）→ {item.get('url')} → {sent} 个位置")
@@ -1387,6 +1587,27 @@ def fetch_dynamics(uid):
         raise full_error or exc
 
 
+def live_start_ts(prev_since, live_start, still_live):
+    """本次直播的起始时间戳（跨重启稳定）。
+
+    优先级：
+      1. 接口 live_time —— B站给的真实开播时刻，最准；
+      2. 之前落盘的 since —— 前提是这条直播在停机前就已经在播（still_live=True），
+         重启后必须继承它，否则下播时长会只算重启之后那一段；
+      3. 0 —— 都拿不到，交给调用方退化成"当前轮询时刻"。
+
+    still_live=False（这是一次新开播）时不用旧 since，避免把上一条直播的起始时间带过来。
+    """
+    try:
+        if live_start:
+            return int(live_start)
+        if still_live and prev_since:
+            return int(prev_since)
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
 def poll_live():
     """一轮直播轮询：批量查状态，按状态迁移推送
 
@@ -1405,7 +1626,8 @@ def poll_live():
             continue
         new_status = norm_live_status(info.get("live_status"))
         title = str(info.get("title") or "")
-        since = parse_live_time(info.get("live_time")) or now
+        live_start = parse_live_time(info.get("live_time"))   # 真实开播时刻（0=接口没给）
+        since = live_start or now                             # 新开播兜底：本轮轮询时刻
         if info.get("uname"):
             _store.set_name(uid, str(info.get("uname")))
         name = _store.name(uid) or str(info.get("uname") or "")
@@ -1426,7 +1648,10 @@ def poll_live():
                    "last_seen": int(old.get("ts") or 0)}
             _live_mem[uid] = mem
             if now - mem["last_seen"] > _DOWNTIME_TOLERANCE:
-                # 停机太久：静默同步到当前状态，不补发过期的开播/下播
+                # 停机太久：静默同步到当前状态，不补发过期的开播/下播。
+                # ⚠ 但"仍在播"必须继承开播时刻：否则下播时长只从重启那一刻算起。
+                if mem["status"] == 1 and new_status == 1:
+                    since = live_start_ts(mem.get("since"), live_start, True) or now
                 mem.update({"status": new_status, "since": since,
                             "title": title, "last_seen": now})
                 _store.set_live_state(uid, {"status": new_status, "since": since,
@@ -1438,6 +1663,13 @@ def poll_live():
         mem["last_seen"] = now
         if not event:
             mem["title"] = title
+            if new_status == 1 and not mem.get("since"):
+                # 正在直播但开播时刻没记到（常见：开播瞬间接口还没给 live_time）
+                _ts = live_start_ts(0, live_start, False)
+                if _ts:
+                    mem["since"] = _ts
+                    _store.set_live_state(uid, {"status": new_status, "since": _ts,
+                                                "title": title, "ts": now})
             continue
         mem.update({"status": new_status, "since": since, "title": title})
         _store.set_live_state(uid, {"status": new_status, "since": since,
@@ -1445,7 +1677,8 @@ def poll_live():
         if event == "on":
             push_live_on(uid, info, name=name)
         else:
-            push_live_off(uid, info, since=prev_since or since, name=name)
+            # 时长 = 下播时刻 − 开播时刻；开播时刻按 prev_since → live_time → 兜底 顺序取
+            push_live_off(uid, info, since=prev_since or live_start or since, name=name)
 
     if len(_live_mem) > 1000:  # 长期运行别让内存镜像只增不减
         alive = set(uids)
@@ -1846,6 +2079,18 @@ def _cmd_test(event, raw, keyword):
         "cover": "",
         "url": "https://t.bilibili.com/",
     }
+    gid = str(event.get("group_id") or "")
+    _card_ok = False
+    try:
+        from utils.group_state import official_in_group
+        _card_ok = _has_router() and official_in_group(gid)
+    except Exception:
+        _card_ok = _has_router() and gid in _official_group_ids()
+    if _card_ok:
+        send_message(event, [_markdown_push(
+            f"{sample['name']} {sample['kind']}", _now_str(),
+            sample["text"], sample["url"], "查看动态")])
+        return True
     text = format_push(cfgv("templates.dynamic", _DEFAULTS["templates"]["dynamic"]),
                        name=sample["name"], uid=uid or "-", kind=sample["kind"],
                        text=sample["text"], title="", url=sample["url"])

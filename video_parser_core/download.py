@@ -102,7 +102,11 @@ class Downloader:
         self.info_cache: LimitedSizeDict[str, VideoInfo] = LimitedSizeDict()
         # 用于流式下载的客户端
         self.client = ClientSession(
-            timeout=ClientTimeout(total=self.cfg.download_timeout)
+            timeout=ClientTimeout(
+                total=self.cfg.download_timeout,
+                connect=getattr(self.cfg, "download_connect", 15),
+                sock_read=getattr(self.cfg, "download_sock_read", 30),
+            )
         )
 
     async def close(self):

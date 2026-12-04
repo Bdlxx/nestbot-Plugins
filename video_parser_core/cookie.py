@@ -372,19 +372,27 @@ class CookieJar:
 
                 expires = 0
                 if morsel["expires"]:
+                    # Set-Cookie 的 expires 有两种常见写法：
+                    #   "Thu, 25 Nov 2027 16:45:08 GMT"（RFC 1123，抖音用这个）
+                    #   "Thu, 25-Nov-2027 16:45:08 GMT"（旧格式）
+                    # 原来只认第二种，第一种每次都记一条「解析 expires 失败」并把 cookie 当会话 cookie。
                     try:
-                        expires = int(
-                            time.mktime(
-                                time.strptime(
-                                    morsel["expires"], "%a, %d-%b-%Y %H:%M:%S %Z"
+                        from email.utils import parsedate_to_datetime
+                        expires = int(parsedate_to_datetime(morsel["expires"]).timestamp())
+                    except Exception:
+                        try:
+                            expires = int(
+                                time.mktime(
+                                    time.strptime(
+                                        morsel["expires"], "%a, %d-%b-%Y %H:%M:%S %Z"
+                                    )
                                 )
                             )
-                        )
-                    except Exception as e:
-                        logger.debug(
-                            f"解析 expires 失败: {morsel['expires']}，错误: {e}"
-                        )
-                        expires = 0
+                        except Exception as e:
+                            logger.debug(
+                                f"解析 expires 失败: {morsel['expires']}，错误: {e}"
+                            )
+                            expires = 0
 
                 existing = next(
                     (

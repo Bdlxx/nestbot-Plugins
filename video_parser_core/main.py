@@ -138,6 +138,15 @@ class ParserPlugin:
         except Exception:
             pass
 
+        # 「在线观看」按钮需要一个链接：解析器没给 result.url 时用命中的原始链接兜底
+        try:
+            if not getattr(parse_res, "url", None):
+                parse_res.url = link
+            if parse_res.url and not str(parse_res.url).startswith(("http://", "https://")):
+                parse_res.url = "https://" + str(parse_res.url)
+        except Exception:
+            pass
+
         # 发送
         try:
             await self.sender.send_parse_result(aev, parse_res)
