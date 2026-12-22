@@ -60,9 +60,11 @@ class BilibiliParser(BaseParser):
         return await self.parse_with_redirect(url)
 
     @handle("BV", r"^(?P<bvid>BV[0-9a-zA-Z]{10})(?:\s)?(?P<page_num>\d{1,3})?$")
+    # 2026-12-23（B1）：b23.tv 重定向到 https://www.bilibili.com/zh-Hans/video/BV... 时需要
+    # 兼容域名后的可选「语言段」（zh-Hans / zh-Hant / en-US …）；原规则只有 (?:/video)?。
     @handle(
         "/BV",
-        r"bilibili\.com(?:/video)?/(?P<bvid>BV[0-9a-zA-Z]{10})(?:\?p=(?P<page_num>\d{1,3}))?",
+        r"bilibili\.com/(?:[A-Za-z]{2}(?:-[A-Za-z]+)?/)?(?:video/)?(?P<bvid>BV[0-9a-zA-Z]{10})(?:\?p=(?P<page_num>\d{1,3}))?",
     )
     async def _parse_bv(self, searched: Match[str]):
         """解析视频信息"""
@@ -86,9 +88,10 @@ class BilibiliParser(BaseParser):
         )
 
     @handle("av", r"^av(?P<avid>\d{6,})(?:\s)?(?P<page_num>\d{1,3})?$")
+    # 同 B1：av 规则也兼容可选的「语言段」
     @handle(
         "/av",
-        r"bilibili\.com(?:/video)?/av(?P<avid>\d{6,})(?:\?p=(?P<page_num>\d{1,3}))?",
+        r"bilibili\.com/(?:[A-Za-z]{2}(?:-[A-Za-z]+)?/)?(?:video/)?av(?P<avid>\d{6,})(?:\?p=(?P<page_num>\d{1,3}))?",
     )
     async def _parse_av(self, searched: Match[str]):
         """解析视频信息"""

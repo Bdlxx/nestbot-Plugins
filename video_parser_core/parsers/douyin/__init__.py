@@ -78,7 +78,9 @@ class DouyinParser(BaseParser):
 
     # https://www.douyin.com/video/7521023890996514083
     # https://www.douyin.com/note/7469411074119322899
-    @handle("", r"(?<![A-Za-z0-9_/=:%?&.-])(?P<vid>\d{18,20})(?!\d)")
+    # 2026-12-23（B2）：删掉空关键字规则 @handle("", r"(?<!...)(?P<vid>\d{18,20})(?!\d)")。
+    # 它会把任意 18～20 位纯数字（如 20 位时间戳类数字）当成抖音 ID 去解析并回失败提示。
+    # 裸抖音 ID 不再支持；带 v.douyin / douyin.com/video/... / aweme_id 等链接照常解析。
     @handle("aweme_id", r"aweme_id[=:/\s]+(?P<vid>\d{10,})")
     @handle("aweme", r"aweme/(?P<vid>\d{10,})")
     @handle("douyin", r"douyin\.com/(?P<ty>video|note)/(?P<vid>\d+)")
