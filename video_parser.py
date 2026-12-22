@@ -712,38 +712,19 @@ def is_privileged(user_id):
     return is_master(user_id) or is_admin(user_id)
 
 
-def _cmd_watch(event, raw, kw=None):
-    """卡片「在线观看」按钮 → 发送缓存里的视频（点一次发一次，不点不发）。"""
-    m = re.search(r"看视频\s+([A-Za-z0-9_-]{4,})", str(raw or ""))
-    token = m.group(1) if m else ""
-    try:
-        from video_parser_core.pending import (get as _get_pending, TTL as _ttl,
-                                               meta as _pending_meta)
-        item = _get_pending(token, group_id=str(event.get("group_id") or ""))
-    except Exception as e:
-        vlog("error", f"取待发送视频失败: {e}")
-        item = None
-        _ttl = 600
-        _pending_meta = None
-    if not item:
-        # 排错用：token 是"从没登记过"还是"登记过但已过期"，日志里要能区分
-        info = {}
-        try:
-            info = _pending_meta(token) if _pending_meta else {}
-        except Exception:
-            info = {}
-        vlog("info", f"看视频 token={token} 取不到：{info}")
-        send_message(event, f"视频已过期（{max(1, int(_ttl) // 60)} 分钟内有效），请重新发送链接")
-        return True
-    # 卡片发出时视频可能还在后台下载（卡片不再等下载）：还没就绪就提示再点一次
-    if not (item.get("paths") or []):
-        send_message(event, "视频还在下载中，稍等几秒后再点一次「在线观看」")
-        return True
-    # 群里只有官方机器人时（NapCat 不在群里），按官方富媒体限制降级：
-    #   ≤30MB  → 官方发视频
-    #   ≤200MB → 官方当「文件」发（超软限官方会把视频降级成文件，我们主动这么发）
-    #   >200MB → 只发一个链接（硬限，官方发不了；NapCat 不在群也没法发）
-    # NapCat 在群里时照旧优先 NapCat（本地直发，无大小限制）。
+_DIRECT_LOCK = threading.Lock()
+_DIRECT_BUSY: set[str] = set()
+
+
+def _deliver_pending(event, item):
+    """把 pending 里已就绪的视频发出去（「在线观看」的后半段；B4 直发也复用）。
+
+    群里只有官方机器人时（NapCat 不在群里），按官方富媒体限制降级：
+      ≤30MB  → 官方发视频
+      ≤200MB → 官方当「文件」发（超软限官方会把视频降级成文件，我们主动这么发）
+      >200MB → 只发一个链接（硬限，官方发不了；NapCat 不在群也没法发）
+    NapCat 在群里时照旧优先 NapCat（本地直发，无大小限制）。
+    """
     paths = [str(p) for p in (item.get("paths") or []) if p]
     gid = str(event.get("group_id") or item.get("group") or "")
     total = 0
@@ -778,7 +759,123 @@ def _cmd_watch(event, raw, kw=None):
         sent = True
     if not sent:
         send_message(event, "视频发送失败，请重新发送链接")
+    return sent
+
+
+def _cmd_watch(event, raw, kw=None):
+    """卡片「在线观看」按钮 → 发送缓存里的视频（点一次发一次，不点不发）。
+
+    B4：token 是「待解析 URL」条目（kind=url，来自 B站推送卡片的「解析视频」按钮）时：
+      - 还没有 paths → 触发一次直发解析（回复「正在解析视频」，后台线程跑）；
+      - 已有 paths → 和普通「待发视频」一样直接发（复用 _deliver_pending）。
+    """
+    m = re.search(r"看视频\s+([A-Za-z0-9_-]{4,})", str(raw or ""))
+    token = m.group(1) if m else ""
+    try:
+        from video_parser_core.pending import (get as _get_pending, TTL as _ttl,
+                                               meta as _pending_meta)
+        item = _get_pending(token, group_id=str(event.get("group_id") or ""))
+    except Exception as e:
+        vlog("error", f"取待发送视频失败: {e}")
+        item = None
+        _ttl = 600
+        _pending_meta = None
+    if not item:
+        # 排错用：token 是"从没登记过"还是"登记过但已过期"，日志里要能区分
+        info = {}
+        try:
+            info = _pending_meta(token) if _pending_meta else {}
+        except Exception:
+            info = {}
+        vlog("info", f"看视频 token={token} 取不到：{info}")
+        send_message(event, f"视频已过期（{max(1, int(_ttl) // 60)} 分钟内有效），请重新发送链接")
+        return True
+    # 卡片发出时视频可能还在后台下载（卡片不再等下载）：还没就绪就提示再点一次
+    if not (item.get("paths") or []):
+        if str(item.get("kind") or "") == "url":
+            return _start_direct_parse(event, token, item)
+        send_message(event, "视频还在下载中，稍等几秒后再点一次「在线观看」")
+        return True
+    _deliver_pending(event, item)
     return True
+
+
+def _start_direct_parse(event, token, item):
+    """B4：点了推送卡片的「解析视频」→ 回一句「正在解析视频」，后台线程直发。
+
+    同一个 token 同时只跑一个解析（重复点击 → 「正在解析中，请稍候…」）。
+    """
+    url = str(item.get("url") or "")
+    if not url:
+        send_message(event, "这条「解析视频」按钮缺少视频链接，请重新发送链接")
+        return True
+    with _DIRECT_LOCK:
+        busy = token in _DIRECT_BUSY
+        if not busy:
+            _DIRECT_BUSY.add(token)
+    if busy:
+        send_message(event, "正在解析中，请稍候…")
+        return True
+
+    send_message(event, "正在解析视频，请稍候…")
+    vlog("info", f"[直发] token={token} 开始解析 {url}")
+
+    def _worker():
+        try:
+            _direct_parse_worker(event, token, url)
+        except Exception as e:
+            vlog("error", f"[直发] token={token} 异常: {type(e).__name__}: {e}")
+            try:
+                send_message(event, "⚠️ 视频解析失败，请稍后再试")
+            except Exception:
+                pass
+        finally:
+            with _DIRECT_LOCK:
+                _DIRECT_BUSY.discard(token)
+
+    threading.Thread(target=_worker, daemon=True, name="video-direct").start()
+    return True
+
+
+def _direct_parse_worker(event, token, url):
+    """B4 直发线程：parse_direct → 回填 paths → 复用 _deliver_pending 发送。
+
+    失败 → 退回普通解析流程（走 handle_parse 发解析卡片 → 用户点「在线观看」）。
+    """
+    from plugins.parser_bridge import handle_direct_parse
+
+    res = handle_direct_parse(event, url) or {}
+    paths = [str(p) for p in (res.get("paths") or []) if p]
+    if paths:
+        from video_parser_core.pending import (set_paths as _set_paths,
+                                               get as _get_pending)
+        _set_paths(token, paths)
+        item = _get_pending(token, group_id=str(event.get("group_id") or ""))
+        if item:
+            vlog("info", f"[直发] token={token} 解析完成：{len(paths)} 个文件，开始发送")
+            _deliver_pending(event, item)
+            return
+    err = str(res.get("error") or "unknown")
+    vlog("warn", f"[直发] token={token} 解析失败（{err}），退回普通解析流程")
+    _fallback_to_parse(event, url, token)
+
+
+def _fallback_to_parse(event, url, token):
+    """B4 直发失败 → 退回普通解析流程（发「解析卡片」→ 用户点「在线观看」）。"""
+    try:
+        from plugins.parser_bridge import handle_parse
+    except Exception:
+        send_message(event, "⚠️ 视频解析失败，请稍后再试")
+        return
+    ev = dict(event)
+    ev["raw_message"] = url
+    ev["message"] = [{"type": "text", "data": {"text": url}}]
+    send_message(event, "直发失败，已转普通解析（出卡片后点「在线观看」）")
+    try:
+        handle_parse(ev)
+    except Exception as e:
+        vlog("error", f"[直发] 退回普通解析失败: {type(e).__name__}: {e}")
+        send_message(event, "⚠️ 视频解析失败，请稍后再试")
 
 
 def _container_path(host_path):

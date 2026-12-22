@@ -1056,9 +1056,12 @@ def normalize_dynamic_full(item):
     if isinstance(draw, dict):
         cover = cover or _first_pic_src(draw.get("items"))
     archive = major.get("archive") or {}
+    bvid = ""
     if isinstance(archive, dict):
         title = title or str(archive.get("title") or "").strip()
         cover = cover or str(archive.get("cover") or "")
+        # B4：投稿类动态带 bvid → 推送卡片可加「解析视频」按钮
+        bvid = str(archive.get("bvid") or "").strip()
     article = major.get("article") or {}
     if isinstance(article, dict):
         title = title or str(article.get("title") or "").strip()
@@ -1092,6 +1095,7 @@ def normalize_dynamic_full(item):
         "text": text,
         "cover": cover,
         "covers": covers,
+        "bvid": bvid,
         "url": f"https://t.bilibili.com/{dynamic_id}",
         "ts": int(author.get("pub_ts") or 0),
     }
@@ -1376,11 +1380,14 @@ def _now_str():
     return _tz_log_stamp("%m-%d %H:%M")
 
 
-def _markdown_push(headline, meta, body, url, label, images=None):
+def _markdown_push(headline, meta, body, url, label, images=None, parse_token=""):
     """B站推送的官方 markdown 卡片：标题（订阅名）/ 时间·分区 / 内容 / 底部跳转按钮。
 
     action.type=0 是「跳转按钮」，data 就是链接，点了直接打开；
     按钮 id 每张卡不同（之前用固定 id，客户端会回填旧按钮的数据）。
+
+    2026-12-23（B4）：`parse_token` 非空时再加一行「解析视频」指令按钮
+    （action.type=2 → 点了官方自动发「@机器人 看视频 <token>」→ 一键直发视频）。
     """
     lines = [f"### {headline}"]
     if meta:
@@ -1393,15 +1400,47 @@ def _markdown_push(headline, meta, body, url, label, images=None):
         tag = _img_tag(pic)          # 官方 markdown 图片必须带 #宽px #高px
         if tag:
             lines.append(tag)
-    kb = {"content": {"rows": [{"buttons": [{
+    rows = [{"buttons": [{
         "id": f"bili_{int(time.time())}_{abs(hash(str(url))) % 100000}",
         "render_data": {"label": label, "visited_label": label, "style": 1},
         "action": {"type": 0, "data": str(url),
                    "permission": {"type": 2},
                    "unsupport_tips": f"请在浏览器打开：{url}"},
-    }]}]}}
+    }]}]
+    if parse_token:
+        rows.append({"buttons": [{
+            "id": f"parse_{parse_token}",
+            "render_data": {"label": "解析视频", "visited_label": "解析视频", "style": 1},
+            "action": {"type": 2, "data": f"看视频 {parse_token}", "enter": True,
+                       "permission": {"type": 2},
+                       "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
+        }]})
+    kb = {"content": {"rows": rows}}
     return {"type": "markdown",
             "data": {"content": "\n\n".join(lines), "keyboard": kb}}
+
+
+def _register_parse_token(target, bvid, title=""):
+    """B4：给推送卡片登记一个「待解析」URL token（按群绑定，24h）。
+
+    只在「官方 markdown 卡片」这条路上调用；`video_parser_core` 不可用 / 登记失败
+    都不影响推送 —— 返回 ""（卡片就不带「解析视频」按钮）。
+    """
+    bvid = str(bvid or "").strip()
+    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+        return ""
+    try:
+        from video_parser_core.pending import put_url
+    except Exception as e:
+        _plog("warn", f"登记解析按钮失败（video_parser_core 不可用？）：{e}")
+        return ""
+    try:
+        gid = target[1] if isinstance(target, (tuple, list)) else target
+        return put_url(f"https://www.bilibili.com/video/{bvid}",
+                       group_id=str(gid), title=str(title or ""))
+    except Exception as e:
+        _plog("warn", f"登记解析按钮 token 失败：{e}")
+        return ""
 
 
 def _send_push(target, segments):
@@ -1544,10 +1583,13 @@ def push_dynamic(uid, item):
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
         if _use_card(target):
+            # B4：带视频（archive.bvid）的动态 → 多一个「解析视频」指令按钮（每群一个 token）
+            parse_token = _register_parse_token(target, item.get("bvid"), title)
             seg = _markdown_push(
                 f"{name} {item.get('kind') or '发布了新动态'}",
                 _now_str(), body, item.get("url") or "https://t.bilibili.com/", "查看动态",
-                images=item.get("covers") or ([cover] if cover else None))
+                images=item.get("covers") or ([cover] if cover else None),
+                parse_token=parse_token)
             _send_push(target, [seg])
         else:
             segments.append(_text_segment(text))

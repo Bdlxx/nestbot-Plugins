@@ -154,6 +154,51 @@ class ParserPlugin:
             print(f"[解析器] 发送失败: {e}")
         return True
 
+    # ---------- B4 直发：只解析+下载，不发卡片 ----------
+    async def parse_direct(self, event: dict, text: str):
+        """直发（B4）：解析链接并把视频下载到本地，**不发送任何消息**。
+
+        点击「解析视频」按钮后由 video_parser 的直发线程调用；拿到 paths 后
+        由宿主（_deliver_pending）用原有的发送逻辑发出（含官方单通道降级）。
+        返回：{"ok": bool, "paths": [str], "title": str, "error": str}
+        """
+        self._init_async()
+        keyword = ""
+        searched = None
+        for kw, pat in self.key_pattern_list:
+            if kw not in text:
+                continue
+            m = pat.search(text)
+            if m:
+                keyword, searched = kw, m
+                break
+        if searched is None:
+            return {"ok": False, "error": "no_match"}
+
+        try:
+            parse_res = await self.parser_map[keyword].parse(keyword, searched)
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+        from .data import VideoContent
+
+        paths = []
+        try:
+            for cont in self.sender._iter_contents(parse_res):
+                if isinstance(cont, VideoContent):
+                    p = await cont.get_path()
+                    if p:
+                        paths.append(str(p))
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}",
+                    "title": str(getattr(parse_res, "title", "") or "")}
+        if not paths:
+            return {"ok": False, "error": "no_video",
+                    "title": str(getattr(parse_res, "title", "") or "")}
+        return {"ok": True, "paths": paths,
+                "title": str(getattr(parse_res, "title", "") or ""),
+                "url": str(getattr(parse_res, "url", "") or "")}
+
     async def handle_event(self, event: dict) -> bool:
         """处理 OneBot 消息事件，返回是否消费"""
         if event.get("post_type") != "message":
@@ -277,3 +322,23 @@ def handle_event_sync(event: dict, send_fn=None, container_path_fn=None, cache_d
     except Exception as e:
         print(f"[解析器] 处理异常: {e}")
         return "fallback"
+
+
+def parse_direct_sync(event: dict, send_fn=None, container_path_fn=None, cache_dir=None) -> dict:
+    """B4 直发同步包装：解析 event['raw_message'] 里的链接并下载，**不发送**。
+
+    返回 {"ok": bool, "paths": [...], "title": "...", "error": "..."}；
+    宿主拿到 paths 后自己走原有发送逻辑（_deliver_pending）。
+    """
+    bound_send = (lambda segs: send_fn(event, segs)) if send_fn else None
+    plugin = get_plugin(send_fn=bound_send, container_path_fn=container_path_fn, cache_dir=cache_dir)
+    fut = asyncio.run_coroutine_threadsafe(
+        plugin.parse_direct(event, event.get("raw_message", "") or ""), _loop)
+    try:
+        return fut.result(timeout=_PARSE_TIMEOUT)
+    except TimeoutError:
+        print(f"[解析器] 直发解析超时：{_PARSE_TIMEOUT}s 内未完成")
+        return {"ok": False, "error": "timeout"}
+    except Exception as e:
+        print(f"[解析器] 直发解析异常: {e}")
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}

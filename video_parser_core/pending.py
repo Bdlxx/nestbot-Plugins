@@ -8,6 +8,12 @@
 **落盘**：登记内容会写进 `<实例>/data/pending_videos.json`，重启进程不会丢
 （2026-12-01：之前只在内存里，改代码重启一次，旧卡片按钮就全失效）。
 TTL 可用环境变量 `WATCH_TOKEN_TTL` 或 config.json 的 `WATCH_TOKEN_TTL` 覆盖（秒）。
+
+2026-12-23（B4）：新增 `kind="url"` 条目（B站推送卡片上的「解析视频」按钮）：
+  - `put_url(url, group_id=..., title=...)` 登记「待解析」的 URL（paths 先空着）；
+  - 有效期 **24 小时**（`WATCH_URL_TTL` 可覆盖），因为推送卡片可能过很久才被点；
+  - 群绑定：`get(..., group_id=...)` 时群不符返回 None（别的群点不到）；
+  - 点按钮 → 解析下载 → `set_paths(token, paths)` 回填（之后与「待发视频」一样可反复点）。
 """
 
 from __future__ import annotations
@@ -36,9 +42,33 @@ def _ttl() -> int:
     return 600
 
 
+def _url_ttl() -> int:
+    """URL 待解析 token 的有效期（B4，默认 24 小时）。"""
+    try:
+        from utils.config import get_config
+        v = int(get_config("WATCH_URL_TTL", 0) or 0)
+        if v > 0:
+            return v
+    except Exception:
+        pass
+    try:
+        v = int(os.environ.get("WATCH_URL_TTL", "0") or 0)
+        if v > 0:
+            return v
+    except Exception:
+        pass
+    return 24 * 3600
+
+
 TTL = _ttl()
+URL_TTL = _url_ttl()
 _lock = threading.Lock()
 _items: dict[str, dict] = {}
+
+
+def _item_ttl(item: dict) -> int:
+    """按条目类型取有效期（URL 待解析 24h / 待发视频 10 分钟）。"""
+    return URL_TTL if str((item or {}).get("kind") or "") == "url" else TTL
 
 # <实例>/plugins/video_parser_core/pending.py → <实例>/data/pending_videos.json
 _DATA = os.path.join(
@@ -59,7 +89,9 @@ def _load() -> None:
             if not isinstance(v, dict):
                 continue
             try:
-                if now - float(v.get("ts") or 0) <= TTL and v.get("paths"):
+                v.setdefault("kind", "video")
+                keep = now - float(v.get("ts") or 0) <= _item_ttl(v)
+                if keep and (v.get("paths") or v.get("kind") == "url"):
                     _items[str(k)] = v
             except Exception:
                 continue
@@ -86,11 +118,30 @@ def put(paths: list[str], *, group_id: str = "", title: str = "", url: str = "")
     with _lock:
         # 顺手清过期项，避免无限增长
         for k, v in list(_items.items()):
-            if now - v["ts"] > TTL:
+            if now - float(v.get("ts") or 0) > _item_ttl(v):
                 _items.pop(k, None)
         _items[token] = {"paths": [str(p) for p in paths if p],
                          "group": str(group_id or ""), "title": title,
-                         "url": str(url or ""), "ts": now}
+                         "url": str(url or ""), "ts": now, "kind": "video"}
+    _save()
+    return token
+
+
+def put_url(url: str, *, group_id: str = "", title: str = "") -> str:
+    """登记一个「待解析」的 URL（B4：B站推送卡片上的「解析视频」按钮）。
+
+    与「待发视频」共用同一份落盘文件，但 kind="url"、TTL 24h、按群绑定；
+    点按钮后由 video_parser 直发解析，下载完成再 set_paths 回填。
+    """
+    token = secrets.token_urlsafe(5)[:8]
+    now = time.time()
+    with _lock:
+        for k, v in list(_items.items()):
+            if now - float(v.get("ts") or 0) > _item_ttl(v):
+                _items.pop(k, None)
+        _items[token] = {"paths": [], "group": str(group_id or ""),
+                         "title": str(title or ""), "url": str(url or ""),
+                         "ts": now, "kind": "url"}
     _save()
     return token
 
@@ -126,10 +177,14 @@ def get(token: str, *, group_id: str = "") -> dict | None:
         item = _items.get(key)
         if not item:
             return None
-        if now - item["ts"] > TTL:
+        if now - float(item.get("ts") or 0) > _item_ttl(item):
             _items.pop(key, None)
             expired = True
             item = None
+        elif (str(item.get("kind") or "") == "url" and item.get("group")
+              and group_id and str(item["group"]) != str(group_id)):
+            # URL 待解析 token 按群绑定：别的群拿到 token 也点不了
+            return None
     if expired:
         _save()
         return None
@@ -142,7 +197,8 @@ def meta(token: str) -> dict:
         item = _items.get(str(token or ""))
         if not item:
             return {"known": False}
-        return {"known": True, "age": int(time.time() - float(item.get("ts") or 0)),
+        return {"known": True, "kind": str(item.get("kind") or "video"),
+                "age": int(time.time() - float(item.get("ts") or 0)),
                 "group": item.get("group") or "",
                 "paths": len(item.get("paths") or [])}
 

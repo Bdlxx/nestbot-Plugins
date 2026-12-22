@@ -176,3 +176,19 @@ def handle_parse(event: dict):
         print(f"[解析器] 新核心解析失败: {e}")
         traceback.print_exc()
         return 0
+
+
+def handle_direct_parse(event: dict, url: str) -> dict:
+    """B4 直发：把 url 当消息文本走一遍「只解析+下载、不发送」的入口。
+
+    返回 {"ok": True, "paths": [...], "title": ..., "url": ...}
+     或 {"ok": False, "error": ...}
+    """
+    ev = dict(event)
+    ev["raw_message"] = url
+    ev["message"] = [{"type": "text", "data": {"text": url}}]
+    try:
+        return vpm.parse_direct_sync(ev, send_fn=_send_fn, container_path_fn=_container_fn,
+                                     cache_dir=get_cache_dir())
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
