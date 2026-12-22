@@ -43,6 +43,49 @@ def auto_task(func: Callable[P, Coroutine[Any, Any, T]]) -> Callable[P, Task[T]]
     return wrapper
 
 
+def _candidate_urls(urls: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """把「单个 URL / URL 列表」归一化成去重保序的候选列表（空串丢掉）。
+
+    2026-12-23：B 站 playurl 的每条流除了 base_url 还有 backup_url（备用 CDN）。
+    实测 upos-hz-mirrorakam.akamaized.net 会返回 Akamai 403，而
+    upos-sz-mirrorcosov.bilivideo.com 正常 → 要按主→备顺序都试。
+    """
+    if isinstance(urls, str):
+        urls = [urls]
+    out: list[str] = []
+    for u in urls or []:
+        u = str(u or "").strip()
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+async def _try_candidates(urls, call, *, label: str = "媒体") -> Path:
+    """按顺序试候选 URL：前一个失败才换下一个（主地址 → 备用 CDN）。
+
+    - `call(u)` 返回 Path（awaitable）；
+    - 大小超限 / 0 字节是内容本身的问题，换主机也没用 → 直接抛出不重试；
+    - 全部失败时抛出最后一个异常（保持原有异常类型，调用方逻辑不变）。
+    """
+    cands = _candidate_urls(urls)
+    if not cands:
+        raise DownloadException(f"{label}没有可用的下载地址")
+    last: BaseException | None = None
+    for i, u in enumerate(cands):
+        try:
+            return await call(u)
+        except (SizeLimitException, ZeroSizeException):
+            raise
+        except (DownloadException, ClientError, TimeoutError, OSError) as exc:
+            last = exc
+            if i + 1 < len(cands):
+                logger.warning(
+                    f"{label}下载失败（{type(exc).__name__}: {exc}），"
+                    f"换备用 CDN 地址重试（{i + 2}/{len(cands)}）"
+                )
+    raise last  # type: ignore[misc]
+
+
 class VideoInfo(Struct):
     title: str
     """标题"""
@@ -319,6 +362,21 @@ class Downloader:
                              f" | url: {url}")
                 raise DownloadException("媒体下载失败") from exc
         raise DownloadException("媒体下载失败")
+
+    async def streamd_any(
+        self,
+        urls: str | list[str],
+        *,
+        file_name: str | None = None,
+        headers: dict[str, str] | None = None,
+        proxy: str | None | object = ...,
+    ) -> Path:
+        """streamd 的候选版：主地址失败就换备用 CDN（bilibili 的 backup_url）。"""
+        return await _try_candidates(
+            urls,
+            lambda u: self.streamd(u, file_name=file_name, headers=headers, proxy=proxy),
+            label="媒体",
+        )
 
     @staticmethod
     async def _write_stream(response, part_path: Path, state_path: Path, content_length,
@@ -660,8 +718,8 @@ class Downloader:
     @auto_task
     async def download_av_and_merge(
         self,
-        v_url: str,
-        a_url: str,
+        v_url: str | list[str],
+        a_url: str | list[str],
         *,
         output_path: Path,
         headers: dict[str, str] | None = None,
@@ -669,10 +727,21 @@ class Downloader:
     ) -> Path:
         """
         download video and audio file by url with stream and merge
+
+        v_url / a_url 可以是 str，也可以是「主地址 + 备用 CDN」的候选列表：
+        每个流各自依次尝试（主失败才换备用），都失败才抛异常。
         """
         v_path, a_path = await gather(
-            self.download_video(v_url, headers=headers, proxy=proxy),
-            self.download_audio(a_url, headers=headers, proxy=proxy),
+            _try_candidates(
+                v_url,
+                lambda u: self.download_video(u, headers=headers, proxy=proxy),
+                label="视频",
+            ),
+            _try_candidates(
+                a_url,
+                lambda u: self.download_audio(u, headers=headers, proxy=proxy),
+                label="音频",
+            ),
         )
         await merge_av(v_path=v_path, a_path=a_path, output_path=output_path)
         return output_path

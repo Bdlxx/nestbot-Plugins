@@ -29,6 +29,21 @@ except Exception as e:
     ) from e
 
 
+def _stream_urls(stream) -> list[str]:
+    """一条视频/音频流的候选 URL：base_url（= stream.url）在前，backup_url（备用 CDN）在后。
+
+    2026-12-23：B 站会把 akamaized.net 排成 base_url，而它对本机返回 403
+    （Akamai Access Denied）；同一条流的 backup_url（bilivideo.com）却正常。
+    所以不能只交 base_url，要把 backup_url 一起交给下载器按顺序试。
+    """
+    urls: list[str] = []
+    for u in [getattr(stream, "url", "")] + list(getattr(stream, "backup_url", None) or []):
+        u = str(u or "")
+        if u and u not in urls:
+            urls.append(u)
+    return urls
+
+
 class BilibiliParser(BaseParser):
     # 平台信息
     platform: ClassVar[Platform] = Platform(name="bilibili", display_name="B站")
@@ -77,9 +92,10 @@ class BilibiliParser(BaseParser):
     async def _parse_bv_bm(self, searched: Match[str]):
         bvid = searched.group("bvid")
         page = int(searched.group("page_num") or 1)
-        _, a_url = await self.extract_download_urls(bvid=bvid, page_index=page - 1)
-        if not a_url:
+        _, a_urls = await self.extract_download_urls(bvid=bvid, page_index=page - 1)
+        if not a_urls:
             raise ParseException("未找到音频链接")
+        a_url = a_urls[0]
         audio = self.create_audio_content(a_url)
         return self.result(
             title=f"BiliBili_audio_{bvid}",
@@ -177,22 +193,22 @@ class BilibiliParser(BaseParser):
             output_path = self.cfg.cache_dir / f"{video_info.bvid}-{page_num}.mp4"
             if output_path.exists():
                 return output_path
-            v_url, a_url = await self.extract_download_urls(
+            v_urls, a_urls = await self.extract_download_urls(
                 video=video, page_index=page_info.index
             )
             if page_info.duration > self.cfg.max_duration:
                 raise DurationLimitException
-            if a_url is not None:
+            if a_urls:
                 return await self.downloader.download_av_and_merge(
-                    v_url,
-                    a_url,
+                    v_urls,
+                    a_urls,
                     output_path=output_path,
                     headers=self.headers,
                     proxy=self.proxy,
                 )
             else:
-                return await self.downloader.streamd(
-                    v_url,
+                return await self.downloader.streamd_any(
+                    v_urls,
                     file_name=output_path.name,
                     headers=self.headers,
                     proxy=self.proxy,
@@ -399,8 +415,13 @@ class BilibiliParser(BaseParser):
         bvid: str | None = None,
         avid: int | None = None,
         page_index: int = 0,
-    ) -> tuple[str, str | None]:
+    ) -> tuple[list[str], list[str] | None]:
         """解析视频下载链接
+
+        Returns:
+            (视频候选 URL 列表, 音频候选 URL 列表或 None)
+            每个列表都是「base_url 在前 + backup_url 备用 CDN 在后」——
+            base 可能是被 CDN 拒的 akamaized 主机，要能让下载器换备用地址（2026-12-23）。
 
         Args:
             bvid (str | None): bvid
@@ -437,7 +458,7 @@ class BilibiliParser(BaseParser):
             raise DownloadException("未找到可下载的视频流（可能是所选编码无对应流）")
         video_stream = streams[0]
         if isinstance(video_stream, MP4StreamDownloadURL):
-            return video_stream.url, None
+            return _stream_urls(video_stream), None
         if not isinstance(video_stream, VideoStreamDownloadURL):
             raise DownloadException("未找到可下载的视频流")
         logger.debug(
@@ -446,6 +467,6 @@ class BilibiliParser(BaseParser):
 
         audio_stream = streams[1] if len(streams) > 1 else None
         if not isinstance(audio_stream, AudioStreamDownloadURL):
-            return video_stream.url, None
+            return _stream_urls(video_stream), None
         logger.debug(f"音频流质量: {audio_stream.audio_quality.name}")
-        return video_stream.url, audio_stream.url
+        return _stream_urls(video_stream), _stream_urls(audio_stream)
