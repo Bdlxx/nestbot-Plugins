@@ -10,7 +10,7 @@ from msgspec import convert
 from astrbot.api import logger
 
 from ...config import PluginConfig
-from ...data import ImageContent, MediaContent, Platform
+from ...data import ImageContent, MediaContent, Platform, TextContent
 from ...exception import DownloadException, DurationLimitException, SkipParseException
 from ..base import (
     BaseParser,
@@ -251,6 +251,11 @@ class BilibiliParser(BaseParser):
 
         # 下载图片
         contents: list[MediaContent] = []
+        # 2026-12-23：正文别丢 —— 之前只放了 ImageContent，dynamic_info.text 只在
+        # ParseResult.text 里、发送流程不用它 → 图文动态只发了图没有文。
+        dynamic_text = str(dynamic_info.text or "").strip()
+        if dynamic_text:
+            contents.append(TextContent(dynamic_text))
         for image_url in dynamic_info.image_urls:
             img_task = self.downloader.download_img(
                 image_url, headers=self.headers, proxy=self.proxy
