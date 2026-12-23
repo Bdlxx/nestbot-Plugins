@@ -620,12 +620,12 @@ def build_list_md(platform, keyword, items, token="", napcat_ok=True):
         lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
         if token:
             if napcat_ok:
-                pick = _cmd_input(f"{prefix} {token} {i}", "就这首")
-                voice = _cmd_input(f"{vprefix} {token} {i}", "语音")
+                pick = _cmd_input(f"{prefix} {i}", "就这首")
+                voice = _cmd_input(f"{vprefix} {i}", "语音")
                 lines.append(f"    {pick} | {voice}")
             else:
                 # 普通机器人不在群：官方发不了 QQ 音乐卡片 → 只留「就这首」，点了直接发语音
-                pick = _cmd_input(f"{vprefix} {token} {i}", "就这首")
+                pick = _cmd_input(f"{vprefix} {i}", "就这首")
                 lines.append(f"    {pick}")
         lines.append("")
     lines.append("────────────")
@@ -914,15 +914,20 @@ def _do_search(event, platform, keyword):
 
 
 def _latest_token(event):
-    """该用户在这个会话里最近一次列表的 token（未过期且同会话）；没有返回 None。"""
-    uid = str(event.get("user_id") or "")
-    sk = (_chat_key(event), uid)
+    """这个会话（群/私聊）里最近一次未过期列表的 token —— 不带 token 的指令（点歌选 1）用它。"""
+    best_tok, best_ts = None, 0.0
     with _LOCK:
-        token = _LAST.get(sk)
-        sess = _SESSIONS.get(token) if token else None
-    if sess and not _expired(sess) and _scope_match(sess, event):
-        return token
-    return None
+        sessions = list(_SESSIONS.items())
+    for tok, sess in sessions:
+        try:
+            if _expired(sess) or not _scope_match(sess, event):
+                continue
+            ts = float(sess.get("ts") or 0)
+        except Exception:
+            continue
+        if ts > best_ts:
+            best_ts, best_tok = ts, tok
+    return best_tok
 
 
 def _do_pick(event, token, idx):
@@ -1109,11 +1114,13 @@ def _cmd_search_kugou(event, raw, kw):
 
 
 def _pick_re():
-    return re.compile(re.escape(_cmdword("pick_prefix", "点歌选")) + r"\s+([A-Za-z0-9_-]{4,})\s+(\d{1,2})")
+    # 不带 token：点歌选 1 → 用本会话最近一次列表；旧卡仍兼容 点歌选 <token> 1
+    return re.compile(re.escape(_cmdword("pick_prefix", "点歌选")) + r"\s+(?:([A-Za-z0-9_-]{4,})\s+)?(\d{1,2})(?!\d)")
 
 
 def _voice_re():
-    return re.compile(re.escape(_cmdword("voice_prefix", "点歌语音")) + r"\s+([A-Za-z0-9_-]{4,})\s+(\d{1,2})")
+    # 不带 token：点歌语音 1 → 用本会话最近一次列表；旧卡仍兼容 点歌语音 <token> 1
+    return re.compile(re.escape(_cmdword("voice_prefix", "点歌语音")) + r"\s+(?:([A-Za-z0-9_-]{4,})\s+)?(\d{1,2})(?!\d)")
 
 
 def _refresh_re():
@@ -1142,10 +1149,16 @@ def handle(event):
         # 蓝色指令文字/按钮回调（官方会 @ 机器人 → 用正则找，不用 startswith）
         m = _voice_re().search(raw)
         if m:
-            return _start_voice(event, m.group(1), int(m.group(2)))
+            token = m.group(1) or _latest_token(event)
+            if token:
+                return _start_voice(event, token, int(m.group(2)))
+            return False
         m = _pick_re().search(raw)
         if m:
-            return _start_pick(event, m.group(1), int(m.group(2)))
+            token = m.group(1) or _latest_token(event)
+            if token:
+                return _start_pick(event, token, int(m.group(2)))
+            return False
         m = _refresh_re().search(raw)
         if m:
             return _start_refresh(event, m.group(1))
