@@ -11,7 +11,7 @@ from astrbot.api import logger
 
 from ...config import PluginConfig
 from ...data import ImageContent, MediaContent, Platform
-from ...exception import DownloadException, DurationLimitException
+from ...exception import DownloadException, DurationLimitException, SkipParseException
 from ..base import (
     BaseParser,
     Downloader,
@@ -244,6 +244,9 @@ class BilibiliParser(BaseParser):
         dynamic_ = Dynamic(dynamic_id, await self.login.credential)
 
         dynamic_info = convert(await dynamic_.get_info(), DynamicData).item
+        # 2026-12-23：B站「转发动态」不解析（静默跳过，不发结果/不报错）
+        if str(dynamic_info.type) in ("DYNAMIC_TYPE_FORWARD", "1"):
+            raise SkipParseException("B站转发动态不解析")
         author = self.create_author(dynamic_info.name, dynamic_info.avatar)
 
         # 下载图片

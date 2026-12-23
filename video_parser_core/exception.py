@@ -6,6 +6,15 @@ class ParseException(Exception):
         self.message = message
 
 
+class SkipParseException(ParseException):
+    """按规则静默跳过：不发送结果、不提示失败（如 B站「转发动态」不解析）。
+
+    与普通解析失败不同：上层捕获后直接当已处理返回，不回「解析失败」。
+    """
+
+    pass
+
+
 class TipException(ParseException):
     """提示异常"""
 

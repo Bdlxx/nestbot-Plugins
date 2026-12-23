@@ -19,7 +19,7 @@ from astrbot.core.message.components import Json, Plain
 
 from .config import PluginConfig
 from .debounce import Debouncer
-from .exception import ParseFallbackError
+from .exception import ParseFallbackError, SkipParseException
 from .download import Downloader
 from .parsers import FAILED_IMPORTS, BaseParser
 from .render import Renderer
@@ -125,6 +125,9 @@ class ParserPlugin:
         # 解析
         try:
             parse_res = await self.parser_map[keyword].parse(keyword, searched)
+        except SkipParseException as e:
+            print(f"[解析器] 按规则跳过：{e}")
+            return True
         except Exception as e:
             # 抛给上层：新核心解析失败 → 转旧逻辑（并提示切换）
             raise ParseFallbackError(f"新核心解析失败 [{keyword}]: {e}")
@@ -177,6 +180,9 @@ class ParserPlugin:
 
         try:
             parse_res = await self.parser_map[keyword].parse(keyword, searched)
+        except SkipParseException as e:
+            print(f"[解析器] 按规则跳过：{e}")
+            return {"ok": True, "paths": [], "skipped": True}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
