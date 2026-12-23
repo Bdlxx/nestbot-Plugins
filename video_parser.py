@@ -817,7 +817,7 @@ def _start_direct_parse(event, token, item):
         send_message(event, "正在解析中，请稍候…")
         return True
 
-    send_message(event, "正在解析视频，请稍候…")
+    send_message(event, "正在解析，请稍候…")
     vlog("info", f"[直发] token={token} 开始解析 {url}")
 
     def _worker():
@@ -840,7 +840,8 @@ def _start_direct_parse(event, token, item):
 def _direct_parse_worker(event, token, url):
     """B4 直发线程：parse_direct → 回填 paths → 复用 _deliver_pending 发送。
 
-    失败 → 退回普通解析流程（走 handle_parse 发解析卡片 → 用户点「在线观看」）。
+    图文动态（没有视频 → parse_direct 报 no_video）→ 走普通解析流程直接发图（图文本来就没有卡片）。
+    其它失败 → 退回普通解析流程（走 handle_parse 发解析卡片 → 用户点「在线观看」）。
     """
     from plugins.parser_bridge import handle_direct_parse
 
@@ -856,12 +857,20 @@ def _direct_parse_worker(event, token, url):
             _deliver_pending(event, item)
             return
     err = str(res.get("error") or "unknown")
+    if err == "no_video":
+        # B4：图文动态（DYNAMIC_TYPE_DRAW）—— 没有视频可直发，走普通解析流程直接发图
+        vlog("info", f"[直发] token={token} 是图文动态（无视频）→ 走普通解析流程发图")
+        _fallback_to_parse(event, url, token, notice="")
+        return
     vlog("warn", f"[直发] token={token} 解析失败（{err}），退回普通解析流程")
     _fallback_to_parse(event, url, token)
 
 
-def _fallback_to_parse(event, url, token):
-    """B4 直发失败 → 退回普通解析流程（发「解析卡片」→ 用户点「在线观看」）。"""
+def _fallback_to_parse(event, url, token, notice="直发失败，已转普通解析（出卡片后点「在线观看」）"):
+    """B4 直发失败 → 退回普通解析流程（发「解析卡片」→ 用户点「在线观看」）。
+
+    notice 传 "" 时不出提示（图文动态直接发图，没有卡片）。
+    """
     try:
         from plugins.parser_bridge import handle_parse
     except Exception:
@@ -870,9 +879,12 @@ def _fallback_to_parse(event, url, token):
     ev = dict(event)
     ev["raw_message"] = url
     ev["message"] = [{"type": "text", "data": {"text": url}}]
-    send_message(event, "直发失败，已转普通解析（出卡片后点「在线观看」）")
+    if notice:
+        send_message(event, notice)
     try:
-        handle_parse(ev)
+        rc = handle_parse(ev)
+        if rc == 0:
+            send_message(event, "⚠️ 解析失败，请稍后再试")
     except Exception as e:
         vlog("error", f"[直发] 退回普通解析失败: {type(e).__name__}: {e}")
         send_message(event, "⚠️ 视频解析失败，请稍后再试")
