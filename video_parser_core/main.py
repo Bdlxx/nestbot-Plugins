@@ -193,7 +193,15 @@ class ParserPlugin:
             return {"ok": False, "error": f"{type(e).__name__}: {e}",
                     "title": str(getattr(parse_res, "title", "") or "")}
         if not paths:
-            return {"ok": False, "error": "no_video",
+            # 图文动态等没有视频的结果：直接走普通发送流程（发图 / 合并转发），
+            # 不再二次解析（二次解析会重复下载同名文件 → FileNotFound 竞争）。
+            try:
+                aev = AstrMessageEvent(event, send_fn=self._send_fn)
+                await self.sender.send_parse_result(aev, parse_res)
+            except Exception as e:
+                return {"ok": False, "error": f"{type(e).__name__}: {e}",
+                        "title": str(getattr(parse_res, "title", "") or "")}
+            return {"ok": True, "paths": [], "sent": True,
                     "title": str(getattr(parse_res, "title", "") or "")}
         return {"ok": True, "paths": paths,
                 "title": str(getattr(parse_res, "title", "") or ""),

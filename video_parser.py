@@ -856,9 +856,13 @@ def _direct_parse_worker(event, token, url):
             vlog("info", f"[直发] token={token} 解析完成：{len(paths)} 个文件，开始发送")
             _deliver_pending(event, item)
             return
+    if res.get("ok") and res.get("sent"):
+        # 图文动态（没有视频）：parse_direct 内部已走普通发送流程发图，这里不用再解析
+        vlog("info", f"[直发] token={token} 非视频内容（图文动态）已走普通发送")
+        return
     err = str(res.get("error") or "unknown")
     if err == "no_video":
-        # B4：图文动态（DYNAMIC_TYPE_DRAW）—— 没有视频可直发，走普通解析流程直接发图
+        # 兼容旧返回：没有视频可直发 → 走普通解析流程直接发图
         vlog("info", f"[直发] token={token} 是图文动态（无视频）→ 走普通解析流程发图")
         _fallback_to_parse(event, url, token, notice="")
         return
