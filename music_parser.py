@@ -949,8 +949,7 @@ def _do_pick(event, token, idx):
     items = sess.get("items") or []
     if idx < 1 or idx > len(items):
         return
-    with _LOCK:
-        _SESSIONS.pop(token, None)
+    # 选中后不消费 session：TTL 内还能再点「语音」/别的歌（之前 pop 掉导致点完就点不了语音）
     _deliver(event, sess.get("platform") or "netease", items[idx - 1])
 
 
