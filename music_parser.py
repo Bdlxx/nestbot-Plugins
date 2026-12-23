@@ -530,8 +530,21 @@ def _allow_api(skey):
 
 
 # ========== 文案 / 卡片 ==========
+def _norm_link(link):
+    """网易云的链接写成 music.163.com/song?id=…（去掉 /#/）。
+
+    video_parser 的 ncm 解析器会匹配 music.163.com/#/song?id=… 并把我们的列表卡片当
+    链接去解析（实机踩到：列表卡片一发，video_parser 回「⚠️ 视频解析失败」）。
+    去掉 /#/ 后那个正则不命中，链接仍可打开（网易云会自己跳）。
+    """
+    s = str(link or "").strip()
+    if "music.163.com/#/song" in s:
+        s = s.replace("music.163.com/#/song", "music.163.com/song")
+    return s
+
+
 def _link_for(platform, item):
-    link = str(item.get("link") or "").strip()
+    link = _norm_link(item.get("link"))
     if link:
         return link
     sid = str(item.get("id") or "").strip()
@@ -655,7 +668,7 @@ def _send_napcat_json(event, ark):
 def _text_fallback(event, detail, platform):
     title = str(detail.get("title") or "").strip()
     author = str(detail.get("author") or "").strip()
-    link = str(detail.get("link") or "").strip() or str(detail.get("url") or "")
+    link = _norm_link(detail.get("link")) or str(detail.get("url") or "")
     head = f"🎵 《{title}》" + (f" - {author}" if author else "")
     send_message(event, head + ("\n" + link if link else ""))
 
@@ -754,7 +767,7 @@ def _deliver(event, platform, item):
                 detail = detail2
     if not _has_url(detail):
         notice = str(detail.get("notice") or "").strip() or "接口没有返回直链（可能需要 Cookie）"
-        link = str(detail.get("link") or _link_for(platform, item) or "")
+        link = _norm_link(detail.get("link")) or _link_for(platform, item) or ""
         title = str(detail.get("title") or item.get("title") or "")
         send_message(event, _f("no_url", title=title, notice=notice, link=link))
         return False
