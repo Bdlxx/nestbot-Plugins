@@ -49,19 +49,19 @@ __config_schema__ = {
         "help": "前缀匹配：点歌 <歌名> [歌手]；用 settings.default_platform 选平台",
     },
     "cmd_search_163": {
-        "type": "text", "label": "网易云点歌", "group": "指令",
-        "path": "commands.search_163", "default": "网易云点歌",
-        "help": "前缀匹配：网易云点歌 <歌名> [歌手]",
+        "type": "text", "label": "网易云点歌（可多前缀）", "group": "指令",
+        "path": "commands.search_163", "default": "网易云点歌|网易云音乐点歌",
+        "help": "前缀匹配，多个触发词用 | 分隔：网易云点歌|网易云音乐点歌 <歌名> [歌手]",
     },
     "cmd_search_qq": {
-        "type": "text", "label": "QQ音乐点歌", "group": "指令",
-        "path": "commands.search_qq", "default": "QQ音乐点歌",
-        "help": "前缀匹配：QQ音乐点歌 <歌名> [歌手]",
+        "type": "text", "label": "QQ音乐点歌（可多前缀）", "group": "指令",
+        "path": "commands.search_qq", "default": "QQ音乐点歌|QQ点歌|qq点歌|qq音乐点歌",
+        "help": "前缀匹配，多个触发词用 | 分隔：QQ音乐点歌|QQ点歌|qq点歌|qq音乐点歌 <歌名> [歌手]",
     },
     "cmd_search_kugou": {
-        "type": "text", "label": "酷狗音乐点歌", "group": "指令",
-        "path": "commands.search_kugou", "default": "酷狗音乐点歌",
-        "help": "前缀匹配：酷狗音乐点歌 <歌名> [歌手]",
+        "type": "text", "label": "酷狗音乐点歌（可多前缀）", "group": "指令",
+        "path": "commands.search_kugou", "default": "酷狗音乐点歌|酷狗点歌",
+        "help": "前缀匹配，多个触发词用 | 分隔：酷狗音乐点歌|酷狗点歌 <歌名> [歌手]",
     },
     "cmd_search_kugou_alias": {
         "type": "text", "label": "酷狗点歌（别名）", "group": "指令",
@@ -271,9 +271,9 @@ __config_schema__ = {
 DEFAULT_CONFIG = {
     "commands": {
         "search": "点歌",
-        "search_163": "网易云点歌",
-        "search_qq": "QQ音乐点歌",
-        "search_kugou": "酷狗音乐点歌",
+        "search_163": "网易云点歌|网易云音乐点歌",
+        "search_qq": "QQ音乐点歌|QQ点歌|qq点歌|qq音乐点歌",
+        "search_kugou": "酷狗音乐点歌|酷狗点歌",
         "kugou_alias": "酷狗点歌",
         "enable": "开启点歌",
         "disable": "关闭点歌",
@@ -381,6 +381,23 @@ def _f(key, **kw):
 
 def _cmdword(key, default=""):
     return str((_CONFIG.get("commands") or {}).get(key) or default or "").strip()
+
+
+def _cmdwords(key, default=""):
+    """触发词可写多个：字符串用 | 或 , 分隔（或传列表）；返回去重后的列表。"""
+    v = (_CONFIG.get("commands") or {}).get(key)
+    if v in (None, ""):
+        v = default
+    if isinstance(v, (list, tuple)):
+        parts = list(v)
+    else:
+        parts = re.split(r"[|｜,，]", str(v))
+    out = []
+    for x in parts:
+        t = str(x).strip()
+        if t and t not in out:
+            out.append(t)
+    return out or ([default] if default else [])
 
 
 # ========== 平台 / 接口 ==========
@@ -1053,12 +1070,12 @@ def _setup_commands():
                       _cmd_enable, master_only=True, kind="suffix")
     registry.register("关闭点歌", [_cmdword("disable", "关闭点歌")], "关闭点歌（群内=本群，私聊=全局）",
                       _cmd_disable, master_only=True, kind="suffix")
-    registry.register("网易云点歌", [_cmdword("search_163", "网易云点歌")], "网易云音乐搜索点歌",
-                      _cmd_search_163, kind="prefix")
-    registry.register("QQ音乐点歌", [_cmdword("search_qq", "QQ音乐点歌")], "QQ音乐搜索点歌",
-                      _cmd_search_qq, kind="prefix")
-    registry.register("酷狗音乐点歌", [_cmdword("search_kugou", "酷狗音乐点歌"), _cmdword("kugou_alias", "酷狗点歌")],
-                      "酷狗音乐搜索点歌", _cmd_search_kugou, kind="prefix")
+    registry.register("网易云点歌", _cmdwords("search_163", "网易云点歌"),
+                      "网易云音乐搜索点歌", _cmd_search_163, kind="prefix")
+    registry.register("QQ音乐点歌", _cmdwords("search_qq", "QQ音乐点歌"),
+                      "QQ音乐搜索点歌", _cmd_search_qq, kind="prefix")
+    _kg = list(dict.fromkeys(_cmdwords("search_kugou", "酷狗音乐点歌") + _cmdwords("kugou_alias", "酷狗点歌")))
+    registry.register("酷狗音乐点歌", _kg, "酷狗音乐搜索点歌", _cmd_search_kugou, kind="prefix")
     registry.register("点歌", [_cmdword("search", "点歌")], "点歌 <歌名> [歌手]（默认平台）",
                       _cmd_search_generic, kind="prefix")
 
