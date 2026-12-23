@@ -589,7 +589,7 @@ def _cmd_input(text, show):
 
 
 def build_list_md(platform, keyword, items, token=""):
-    """列表 markdown：只显示 歌名 - 歌手；每首下方两个蓝色指令文字「序号N」「语音N」。"""
+    """列表 markdown：只显示 歌名 - 歌手；每首下方两个蓝色指令文字「就这首」「语音」。"""
     p = PLATFORMS.get(platform) or PLATFORMS["netease"]
     lines = [f"### ♫ {p['badge']}点歌 ♫",
              _f("list_header", count=len(items)),
@@ -601,8 +601,8 @@ def build_list_md(platform, keyword, items, token=""):
         author = str(it.get("author") or "").strip()
         lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
         if token:
-            pick = _cmd_input(f"{prefix} {token} {i}", f"序号{i}")
-            voice = _cmd_input(f"{vprefix} {token} {i}", f"语音{i}")
+            pick = _cmd_input(f"{prefix} {token} {i}", "就这首")
+            voice = _cmd_input(f"{vprefix} {token} {i}", "语音")
             lines.append(f"    {pick} | {voice}")
         lines.append("")
     lines.append("────────────")
