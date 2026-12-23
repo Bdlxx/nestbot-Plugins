@@ -251,7 +251,7 @@ __config_schema__ = {
         "type": "text", "label": "列表底部提示", "group": "回复模板",
         "path": "messages.usage_hint",
         "help": "占位符：{ttl}",
-        "default": "点歌名下方的「序号N」选歌 · 「语音N」只发语音（也可直接回序号，{ttl} 秒内有效）",
+        "default": "点歌名下方的蓝字选歌（就这首 / 语音）· 也可直接回序号 · {ttl} 秒内有效",
     },
     "msg_throttle": {
         "type": "text", "label": "太频繁", "group": "回复模板",
@@ -304,7 +304,7 @@ DEFAULT_CONFIG = {
         "expired": "⌛ 这个列表过期了，请重新点歌",
         "voice_fail": "语音发送失败（卡片已发）",
         "list_header": "✨ 为你找到以下歌曲（共 {count} 首）",
-        "usage_hint": "点歌名下方的「序号N」选歌 · 「语音N」只发语音（也可直接回序号，{ttl} 秒内有效）",
+        "usage_hint": "点歌名下方的蓝字选歌（就这首 / 语音）· 也可直接回序号 · {ttl} 秒内有效",
         "throttle": "⏳ 慢点，等会儿再点歌",
     },
 }
@@ -588,7 +588,7 @@ def _cmd_input(text, show):
             % (quote(str(text), safe=""), quote(str(show), safe="")))
 
 
-def build_list_md(platform, keyword, items, token=""):
+def build_list_md(platform, keyword, items, token="", napcat_ok=True):
     """列表 markdown：只显示 歌名 - 歌手；每首下方两个蓝色指令文字「就这首」「语音」。"""
     p = PLATFORMS.get(platform) or PLATFORMS["netease"]
     lines = [f"### ♫ {p['badge']}点歌 ♫",
@@ -601,9 +601,14 @@ def build_list_md(platform, keyword, items, token=""):
         author = str(it.get("author") or "").strip()
         lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
         if token:
-            pick = _cmd_input(f"{prefix} {token} {i}", "就这首")
-            voice = _cmd_input(f"{vprefix} {token} {i}", "语音")
-            lines.append(f"    {pick} | {voice}")
+            if napcat_ok:
+                pick = _cmd_input(f"{prefix} {token} {i}", "就这首")
+                voice = _cmd_input(f"{vprefix} {token} {i}", "语音")
+                lines.append(f"    {pick} | {voice}")
+            else:
+                # 普通机器人不在群：官方发不了 QQ 音乐卡片 → 只留「就这首」，点了直接发语音
+                pick = _cmd_input(f"{vprefix} {token} {i}", "就这首")
+                lines.append(f"    {pick}")
         lines.append("")
     lines.append("────────────")
     lines.append(_f("usage_hint", ttl=int(_s("session_ttl_sec", 300) or 300)))
@@ -632,6 +637,50 @@ def _use_card(event):
         return bool(official_in_group(str(event.get("group_id") or "")))
     except Exception:
         return False
+
+
+_NAPCAT_IDS_CACHE = {"ts": 0.0, "ids": set()}
+
+
+def _napcat_in(event):
+    """普通机器人（NapCat）在不在这个群。未知/过期 → 兜底问一次 get_group_list。
+
+    官方单通道的群发不了 QQ 音乐 Ark 卡片（json 会被降级文本），只能发语音；
+    所以列表卡片要先看 napcat_in_group：不在群就只显示一个「就这首」= 点歌语音。
+    """
+    if event.get("message_type") != "group":
+        return True
+    gid = str(event.get("group_id") or "")
+    if not gid:
+        return False
+    try:
+        from utils.group_state import napcat_in_group
+        cached = napcat_in_group(gid)          # 15 分钟内有效；未知 None
+        if cached is not None:
+            return bool(cached)
+    except Exception:
+        pass
+    now = time.time()
+    try:
+        if not _NAPCAT_IDS_CACHE["ts"] or now - _NAPCAT_IDS_CACHE["ts"] > 60:
+            ids = set()
+            try:
+                base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000") or "").rstrip("/")
+                tok = get_config("ACCESS_TOKEN", "") or ""
+                r = requests.post(base + "/get_group_list",
+                                  params={"access_token": tok} if tok else {}, json={}, timeout=6)
+                d = r.json() if r.status_code == 200 else {}
+                if d.get("status") == "ok":
+                    ids = {str(g.get("group_id")) for g in (d.get("data") or []) if g.get("group_id")}
+            except Exception:
+                ids = set()
+            _NAPCAT_IDS_CACHE["ts"] = now
+            _NAPCAT_IDS_CACHE["ids"] = ids
+        if _NAPCAT_IDS_CACHE["ids"]:
+            return gid in _NAPCAT_IDS_CACHE["ids"]
+    except Exception:
+        pass
+    return False
 
 
 # ========== 送达 ==========
@@ -769,7 +818,7 @@ def _deliver(event, platform, item):
         title = str(detail.get("title") or item.get("title") or "")
         send_message(event, _f("no_url", title=title, notice=notice, link=link))
         return False
-    if bool(_s("send_card", True)):
+    if bool(_s("send_card", True)) and _napcat_in(event):
         try:
             _send_card(event, platform, detail)
         except Exception as e:
@@ -828,7 +877,7 @@ def _do_search(event, platform, keyword):
                 _LAST.pop(k, None)
     if _use_card(event):
         try:
-            content = build_list_md(platform, keyword, items, token)
+            content = build_list_md(platform, keyword, items, token, napcat_ok=_napcat_in(event))
             send_message(event, [{"type": "markdown", "data": {"content": content}}])
         except Exception as e:
             print(f"[音乐解析] 发列表卡片失败，回退文本: {type(e).__name__}: {e}")
