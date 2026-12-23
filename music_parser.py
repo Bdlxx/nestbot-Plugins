@@ -145,11 +145,6 @@ __config_schema__ = {
         "path": "settings.send_card", "default": True,
         "help": "选中后发 qq-musicark 签的 Ark 卡片（走 NapCat 直发；失败回退文本链接）",
     },
-    "setting_send_voice": {
-        "type": "bool", "label": "发送语音", "group": "发送",
-        "path": "settings.send_voice", "default": True,
-        "help": "选中后发歌曲片段（record）",
-    },
     "setting_voice_seconds": {
         "type": "number", "label": "语音时长", "group": "发送",
         "path": "settings.voice_seconds", "default": 30, "min": 1, "max": 60, "step": 1, "unit": "秒",
@@ -288,7 +283,6 @@ DEFAULT_CONFIG = {
         "max_results": 10,
         "quality": "standard",
         "send_card": True,
-        "send_voice": True,
         "voice_seconds": 30,
         "voice_start_sec": 0,
         "session_ttl_sec": 300,
@@ -816,7 +810,7 @@ def _send_voice(event, detail):
 
 
 def _deliver(event, platform, item):
-    """选中的歌：详情 → QQ 音乐卡片 + 语音。"""
+    """选中的歌：详情 → QQ 音乐卡片（官方单通道发不了卡片 → 只发语音）。"""
     sid = str(item.get("id") or "").strip()
     if not sid:
         send_message(event, _f("api_error", err="歌曲 id 为空"))
@@ -843,21 +837,23 @@ def _deliver(event, platform, item):
         title = str(detail.get("title") or item.get("title") or "")
         send_message(event, _f("no_url", title=title, notice=notice, link=link))
         return False
+    # 「就这首」只发 QQ 音乐卡片；语音要点「语音」按钮（点歌语音）单独发。
+    # 官方单通道（NapCat 不在群）发不了卡片 → 「就这首」退化为只发语音。
     if bool(_s("send_card", True)) and _napcat_in(event):
         try:
             _send_card(event, platform, detail)
         except Exception as e:
             print(f"[音乐解析] 发卡片失败: {type(e).__name__}: {e}")
-    if bool(_s("send_voice", True)):
+        return True
+    try:
+        if not _send_voice(event, detail):
+            send_message(event, _m("voice_fail"))
+    except Exception as e:
+        print(f"[音乐解析] 发语音失败: {type(e).__name__}: {e}")
         try:
-            if not _send_voice(event, detail):
-                send_message(event, _m("voice_fail"))
-        except Exception as e:
-            print(f"[音乐解析] 发语音失败: {type(e).__name__}: {e}")
-            try:
-                send_message(event, _m("voice_fail"))
-            except Exception:
-                pass
+            send_message(event, _m("voice_fail"))
+        except Exception:
+            pass
     return True
 
 
