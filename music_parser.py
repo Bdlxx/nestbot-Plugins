@@ -89,6 +89,12 @@ __config_schema__ = {
         "help": "列表卡片上选歌按钮的回调前缀；改了旧卡片的按钮就失效，建议别动",
     },
 
+    "cmd_voice_prefix": {
+        "type": "text", "label": "语音按钮前缀", "group": "指令", "advanced": True,
+        "path": "commands.voice_prefix", "default": "点歌语音",
+        "help": "每首歌下方「语音N」蓝色文字的回调前缀（一般不用改）",
+    },
+
     # ---------------- 点歌 ----------------
     "setting_one_click_first": {
         "type": "bool", "label": "一键选歌（直接选第1首）", "group": "点歌",
@@ -245,7 +251,7 @@ __config_schema__ = {
         "type": "text", "label": "列表底部提示", "group": "回复模板",
         "path": "messages.usage_hint",
         "help": "占位符：{ttl}",
-        "default": "点击歌名打开播放页 · 点按钮或回复序号选歌（{ttl} 秒内有效）",
+        "default": "点歌名下方的「序号N」选歌 · 「语音N」只发语音（也可直接回序号，{ttl} 秒内有效）",
     },
     "msg_throttle": {
         "type": "text", "label": "太频繁", "group": "回复模板",
@@ -267,6 +273,7 @@ DEFAULT_CONFIG = {
         "disable": "关闭点歌",
         "refresh_prefix": "刷新列表",
         "pick_prefix": "点歌选",
+        "voice_prefix": "点歌语音",
     },
     "settings": {
         "enabled": True,
@@ -297,7 +304,7 @@ DEFAULT_CONFIG = {
         "expired": "⌛ 这个列表过期了，请重新点歌",
         "voice_fail": "语音发送失败（卡片已发）",
         "list_header": "✨ 为你找到以下歌曲（共 {count} 首）",
-        "usage_hint": "点击歌名打开播放页 · 点按钮或回复序号选歌（{ttl} 秒内有效）",
+        "usage_hint": "点歌名下方的「序号N」选歌 · 「语音N」只发语音（也可直接回序号，{ttl} 秒内有效）",
         "throttle": "⏳ 慢点，等会儿再点歌",
     },
 }
@@ -570,70 +577,61 @@ def _fmt_duration(item):
     return ""
 
 
-def build_list_md(platform, keyword, items):
-    """列表卡片 markdown（照用户截图的版式）：标题 / 副标题 / 01..N 编号 + 歌手行。"""
+def _cmd_input(text, show):
+    """QQ 官方 markdown 的「参数指令」蓝色可点文字：点击把 text 填进输入框。
+
+    群聊不支持 qqbot-cmd-enter（回车直接发），只有 qqbot-cmd-input（填入输入框）；
+    官方要求 text/show 属性值 urlencode。
+    """
+    from urllib.parse import quote
+    return ('<qqbot-cmd-input text="%s" show="%s" reference="false" />'
+            % (quote(str(text), safe=""), quote(str(show), safe="")))
+
+
+def build_list_md(platform, keyword, items, token=""):
+    """列表 markdown：只显示 歌名 - 歌手；每首下方两个蓝色指令文字「序号N」「语音N」。"""
     p = PLATFORMS.get(platform) or PLATFORMS["netease"]
     lines = [f"### ♫ {p['badge']}点歌 ♫",
              _f("list_header", count=len(items)),
              ""]
+    prefix = _cmdword("pick_prefix", "点歌选")
+    vprefix = _cmdword("voice_prefix", "点歌语音")
     for i, it in enumerate(items, 1):
         title = str(it.get("title") or "").strip() or "（未知歌曲）"
-        link = _link_for(platform, it)
-        if link:
-            lines.append(f"{i:02d}. [{title}]({link}) ↗")
-        else:
-            lines.append(f"{i:02d}. {title}")
-        bits = []
         author = str(it.get("author") or "").strip()
-        album = str(it.get("album") or "").strip()
-        dur = _fmt_duration(it)
-        quality = str(it.get("quality") or "").strip()
-        if author:
-            bits.append(f"🎤 {author}")
-        if album:
-            bits.append(f"💿 {album}")
-        if dur:
-            bits.append(f"⏱ {dur}")
-        if quality:
-            bits.append(f"🎧 {quality}")
-        if bits:
-            lines.append("    " + " | ".join(bits))
+        lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
+        if token:
+            pick = _cmd_input(f"{prefix} {token} {i}", f"序号{i}")
+            voice = _cmd_input(f"{vprefix} {token} {i}", f"语音{i}")
+            lines.append(f"    {pick} | {voice}")
         lines.append("")
     lines.append("────────────")
     lines.append(_f("usage_hint", ttl=int(_s("session_ttl_sec", 300) or 300)))
     return "\n".join(lines)
 
 
-def build_keyboard(token, items):
-    """选歌按钮（5 个一行，最多 4 行）+ 末尾「刷新列表」按钮。"""
-    prefix = _cmdword("pick_prefix", "点歌选")
-    refresh = _cmdword("refresh_prefix", "刷新列表")
-    rows = []
-    cur = []
-    for i, it in enumerate(items[:20], 1):
-        title = str(it.get("title") or "").strip()
-        label = f"{i:02d} {title}"[:14] or f"{i:02d}"
-        cur.append({
-            "id": f"music_{token}_{i}",
-            "render_data": {"label": label, "visited_label": label, "style": 1},
-            "action": {"type": 2, "data": f"{prefix} {token} {i}", "enter": True,
-                       "permission": {"type": 2},
-                       "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
-        })
-        if len(cur) == 5:
-            rows.append({"buttons": cur})
-            cur = []
-    if cur:
-        rows.append({"buttons": cur})
-    rows = rows[:4]
-    rows.append({"buttons": [{
-        "id": f"music_{token}_r",
-        "render_data": {"label": "刷新列表", "visited_label": "刷新列表", "style": 1},
-        "action": {"type": 2, "data": f"{refresh} {token}", "enter": True,
-                   "permission": {"type": 2},
-                   "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
-    }]})
-    return {"content": {"rows": rows}}
+def build_list_text(platform, keyword, items):
+    """NapCat-only 群的纯文本列表（markdown 会被降级成文本，cmd-input 标签会露出来）。"""
+    p = PLATFORMS.get(platform) or PLATFORMS["netease"]
+    lines = [f"♫ {p['badge']}点歌 ♫", _f("list_header", count=len(items)), ""]
+    for i, it in enumerate(items, 1):
+        title = str(it.get("title") or "").strip() or "（未知歌曲）"
+        author = str(it.get("author") or "").strip()
+        lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
+    lines.append("")
+    lines.append(_f("usage_hint", ttl=int(_s("session_ttl_sec", 300) or 300)))
+    return "\n".join(lines)
+
+
+def _use_card(event):
+    """官方通道在这个群才发 markdown 卡片；NapCat-only 群发纯文本列表。"""
+    if event.get("message_type") != "group":
+        return False
+    try:
+        from utils.group_state import official_in_group
+        return bool(official_in_group(str(event.get("group_id") or "")))
+    except Exception:
+        return False
 
 
 # ========== 送达 ==========
@@ -828,18 +826,21 @@ def _do_search(event, platform, keyword):
         if len(_LAST) > 2000:
             for k in list(_LAST)[:1000]:
                 _LAST.pop(k, None)
-    try:
-        content = build_list_md(platform, keyword, items)
-        kb = build_keyboard(token, items)
-        send_message(event, [{"type": "markdown",
-                              "data": {"content": content, "keyboard": kb}}])
-    except Exception as e:
-        print(f"[音乐解析] 发列表失败: {type(e).__name__}: {e}")
-        # 兜底：纯文本列表
+    if _use_card(event):
         try:
-            send_message(event, build_list_md(platform, keyword, items))
-        except Exception:
-            pass
+            content = build_list_md(platform, keyword, items, token)
+            send_message(event, [{"type": "markdown", "data": {"content": content}}])
+        except Exception as e:
+            print(f"[音乐解析] 发列表卡片失败，回退文本: {type(e).__name__}: {e}")
+            try:
+                send_message(event, build_list_text(platform, keyword, items))
+            except Exception:
+                pass
+    else:
+        try:
+            send_message(event, build_list_text(platform, keyword, items))
+        except Exception as e:
+            print(f"[音乐解析] 发列表文本失败: {type(e).__name__}: {e}")
 
 
 def _do_pick(event, token, idx):
@@ -866,6 +867,53 @@ def _do_pick(event, token, idx):
     _deliver(event, sess.get("platform") or "netease", items[idx - 1])
 
 
+def _do_voice(event, token, idx):
+    """点「语音N」：只发这一首的语音（不消费 session，之后还能点序号）。"""
+    with _LOCK:
+        sess = _SESSIONS.get(token)
+    if not sess:
+        return
+    if _expired(sess):
+        with _LOCK:
+            _SESSIONS.pop(token, None)
+        send_message(event, _m("expired"))
+        return
+    if not _scope_match(sess, event):
+        return
+    try:
+        idx = int(idx)
+    except Exception:
+        return
+    items = sess.get("items") or []
+    if idx < 1 or idx > len(items):
+        return
+    platform = sess.get("platform") or "netease"
+    item = items[idx - 1]
+    sid = str(item.get("id") or "").strip()
+    if not sid:
+        return
+    try:
+        detail = _detail(platform, sid)
+    except MusicApiError as e:
+        send_message(event, _f("api_error", err=str(e)))
+        return
+    if not str(detail.get("url") or "").strip():
+        rep = str(detail.get("replacementId") or "").strip()
+        if rep and rep != sid:
+            try:
+                detail = _detail(platform, rep) or detail
+            except Exception:
+                pass
+    if not str(detail.get("url") or "").strip():
+        notice = str(detail.get("notice") or "").strip() or "接口没有返回直链（可能需要 Cookie）"
+        link = _norm_link(detail.get("link")) or _link_for(platform, item) or ""
+        title = str(detail.get("title") or item.get("title") or "")
+        send_message(event, _f("no_url", title=title, notice=notice, link=link))
+        return
+    if not _send_voice(event, detail):
+        send_message(event, _m("voice_fail"))
+
+
 def _do_refresh(event, token):
     with _LOCK:
         sess = _SESSIONS.get(token)
@@ -883,6 +931,11 @@ def _do_refresh(event, token):
 
 def _start_pick(event, token, idx):
     threading.Thread(target=_do_pick, args=(event, token, idx), daemon=True).start()
+    return True
+
+
+def _start_voice(event, token, idx):
+    threading.Thread(target=_do_voice, args=(event, token, idx), daemon=True).start()
     return True
 
 
@@ -977,6 +1030,10 @@ def _pick_re():
     return re.compile(re.escape(_cmdword("pick_prefix", "点歌选")) + r"\s+([A-Za-z0-9_-]{4,})\s+(\d{1,2})")
 
 
+def _voice_re():
+    return re.compile(re.escape(_cmdword("voice_prefix", "点歌语音")) + r"\s+([A-Za-z0-9_-]{4,})\s+(\d{1,2})")
+
+
 def _refresh_re():
     return re.compile(re.escape(_cmdword("refresh_prefix", "刷新列表")) + r"\s+([A-Za-z0-9_-]{4,})")
 
@@ -1000,7 +1057,10 @@ def handle(event):
         if event.get("message_type") == "group" and not _pt_enabled(event.get("group_id"), "music_parser"):
             return False
 
-        # 按钮回调（官方会 @ 机器人 → 用正则找，不用 startswith）
+        # 蓝色指令文字/按钮回调（官方会 @ 机器人 → 用正则找，不用 startswith）
+        m = _voice_re().search(raw)
+        if m:
+            return _start_voice(event, m.group(1), int(m.group(2)))
         m = _pick_re().search(raw)
         if m:
             return _start_pick(event, m.group(1), int(m.group(2)))
