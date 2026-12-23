@@ -497,7 +497,7 @@ def _make_ark(platform, detail):
         "song": str(detail.get("title") or ""),
         "singer": str(detail.get("author") or ""),
         "cover": str(detail.get("cover") or ""),
-        "jump": str(detail.get("link") or ""),
+        "jump": _norm_link(detail.get("link")),
         "format": p["format"],
     }
     data = _api_get("qq-musicark", params).get("data")
