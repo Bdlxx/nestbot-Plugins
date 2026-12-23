@@ -1,0 +1,1028 @@
+# -*- coding: utf-8 -*-
+"""音乐解析插件：点歌 → markdown 列表卡片（按钮选歌）→ QQ 音乐卡片 / 语音。
+
+指令（默认词，设置页可改）：
+  点歌 <歌名> [歌手]           默认平台（settings.default_platform）
+  网易云点歌 / QQ音乐点歌 / 酷狗音乐点歌（别名 酷狗点歌） <歌名> [歌手]
+  点歌选 <token> <n>          列表卡片上的按钮回调
+  刷新列表 <token>            列表卡片底部的「刷新列表」按钮
+  <数字>                      同一会话最近一次列表，直接回序号选歌
+  开启点歌 / 关闭点歌          仅主人；群内=本群 plugin_toggle，私聊=全局 settings.enabled
+
+接口：apii.xianyuw.cn 的 163/qq/kugou-music-search + qq-musicark（签名 QQ 音乐 Ark 卡片）。
+数据：data/music_parser_config.json（DEFAULT_CONFIG 合并，面板设置页由 __config_schema__ 生成）。
+"""
+
+import base64
+import json
+import os
+import re
+import secrets
+import subprocess
+import threading
+import time
+
+import requests
+
+from utils.api import send_message
+from utils.command_registry import CommandRegistry
+from utils.config import get_config
+from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
+from utils.textcmd import command_text
+from utils.timeutil import stamp as _tz_stamp
+
+
+# ========== 插件元数据（SDK 规范）==========
+__plugin_name_cn__ = "音乐解析"
+__plugin_name_en__ = "music_parser"
+__plugin_version__ = "1.0.0"
+__plugin_desc__ = "点歌：网易云/QQ音乐/酷狗搜索 → markdown 列表卡片（按钮选歌）→ QQ音乐分享卡片 / 语音"
+__plugin_author__ = "NestBot"
+
+
+# ========== 可配置项声明（面板据此自动生成设置页）==========
+__config_schema__ = {
+    # ---------------- 指令 ----------------
+    "cmd_search": {
+        "type": "text", "label": "点歌（通用）", "group": "指令",
+        "path": "commands.search", "default": "点歌",
+        "help": "前缀匹配：点歌 <歌名> [歌手]；用 settings.default_platform 选平台",
+    },
+    "cmd_search_163": {
+        "type": "text", "label": "网易云点歌", "group": "指令",
+        "path": "commands.search_163", "default": "网易云点歌",
+        "help": "前缀匹配：网易云点歌 <歌名> [歌手]",
+    },
+    "cmd_search_qq": {
+        "type": "text", "label": "QQ音乐点歌", "group": "指令",
+        "path": "commands.search_qq", "default": "QQ音乐点歌",
+        "help": "前缀匹配：QQ音乐点歌 <歌名> [歌手]",
+    },
+    "cmd_search_kugou": {
+        "type": "text", "label": "酷狗音乐点歌", "group": "指令",
+        "path": "commands.search_kugou", "default": "酷狗音乐点歌",
+        "help": "前缀匹配：酷狗音乐点歌 <歌名> [歌手]",
+    },
+    "cmd_search_kugou_alias": {
+        "type": "text", "label": "酷狗点歌（别名）", "group": "指令",
+        "path": "commands.kugou_alias", "default": "酷狗点歌",
+        "help": "酷狗音乐点歌 的同义指令",
+    },
+    "cmd_enable": {
+        "type": "text", "label": "开启点歌", "group": "指令",
+        "path": "commands.enable", "default": "开启点歌",
+        "help": "后缀匹配，仅主人：群内=开本群，私聊=开全局",
+    },
+    "cmd_disable": {
+        "type": "text", "label": "关闭点歌", "group": "指令",
+        "path": "commands.disable", "default": "关闭点歌",
+        "help": "后缀匹配，仅主人：群内=关本群，私聊=关全局",
+    },
+    "cmd_refresh_prefix": {
+        "type": "text", "label": "刷新列表按钮前缀", "group": "指令", "advanced": True,
+        "path": "commands.refresh_prefix", "default": "刷新列表",
+        "help": "列表卡片底部「刷新列表」按钮的回调前缀（一般不用改）",
+    },
+    "cmd_pick_prefix": {
+        "type": "text", "label": "选歌按钮前缀", "group": "指令", "advanced": True, "readonly": True,
+        "path": "commands.pick_prefix", "default": "点歌选",
+        "help": "列表卡片上选歌按钮的回调前缀；改了旧卡片的按钮就失效，建议别动",
+    },
+
+    # ---------------- 点歌 ----------------
+    "setting_one_click_first": {
+        "type": "bool", "label": "一键选歌（直接选第1首）", "group": "点歌",
+        "path": "settings.one_click_first", "default": False,
+        "help": "开=搜索后直接选第 1 首（不发列表）；关=发列表卡片，点按钮或回序号选",
+    },
+    "setting_default_platform": {
+        "type": "select", "label": "默认点歌平台", "group": "点歌",
+        "path": "settings.default_platform",
+        "options": [{"label": "网易云音乐", "value": "netease"},
+                    {"label": "QQ音乐", "value": "qq"},
+                    {"label": "酷狗音乐", "value": "kugou"}],
+        "default": "netease",
+        "help": "只影响「点歌」这个词；带平台的点歌指令按词定平台",
+    },
+    "setting_max_results": {
+        "type": "number", "label": "列表最多显示几条", "group": "点歌",
+        "path": "settings.max_results", "default": 10, "min": 1, "max": 20, "step": 1, "unit": "条",
+        "help": "接口一次给 10 条；按钮上限是 5 行 × 5 列，这里最多 20（留一行给「刷新列表」）",
+    },
+    "setting_quality": {
+        "type": "select", "label": "音质", "group": "点歌",
+        "path": "settings.quality",
+        "options": [{"label": "标准音质", "value": "standard"},
+                    {"label": "无损音质", "value": "hires"}],
+        "default": "standard",
+        "help": "详情接口的 br 参数：standard / hires",
+    },
+    "setting_session_ttl_sec": {
+        "type": "number", "label": "列表/按钮有效期", "group": "点歌",
+        "path": "settings.session_ttl_sec", "default": 300, "min": 30, "max": 1800, "step": 30, "unit": "秒",
+        "help": "过期后点按钮/回序号会提示重新点歌",
+    },
+    "setting_min_interval_sec": {
+        "type": "number", "label": "同一会话最小间隔", "group": "点歌", "advanced": True,
+        "path": "settings.min_interval_sec", "default": 1, "min": 0, "max": 60, "step": 1, "unit": "秒",
+        "help": "防刷/防限速；0=不限",
+    },
+
+    # ---------------- 发送 ----------------
+    "setting_enabled": {
+        "type": "bool", "label": "插件总开关", "group": "发送",
+        "path": "settings.enabled", "default": True,
+        "help": "全局总闸；关=所有群不响应（分群开关见「群组管理」）",
+    },
+    "setting_send_card": {
+        "type": "bool", "label": "发送 QQ 音乐卡片", "group": "发送",
+        "path": "settings.send_card", "default": True,
+        "help": "选中后发 qq-musicark 签的 Ark 卡片（走 NapCat 直发；失败回退文本链接）",
+    },
+    "setting_send_voice": {
+        "type": "bool", "label": "发送语音", "group": "发送",
+        "path": "settings.send_voice", "default": True,
+        "help": "选中后发歌曲片段（record）",
+    },
+    "setting_voice_seconds": {
+        "type": "number", "label": "语音时长", "group": "发送",
+        "path": "settings.voice_seconds", "default": 30, "min": 1, "max": 60, "step": 1, "unit": "秒",
+        "help": "从歌曲开头截多少秒当语音（QQ 语音有时长/大小限制）",
+    },
+    "setting_voice_start_sec": {
+        "type": "number", "label": "语音起始秒", "group": "发送", "advanced": True,
+        "path": "settings.voice_start_sec", "default": 0, "min": 0, "max": 3600, "step": 1, "unit": "秒",
+        "help": "从第几秒开始截（默认从头）",
+    },
+
+    # ---------------- 接口 ----------------
+    "setting_api_key": {
+        "type": "password", "label": "API Token", "group": "接口",
+        "path": "settings.api_key", "default": "",
+        "help": "apii.xianyuw.cn 用户令牌 sk-…（请求头 Authorization: Bearer）",
+    },
+    "setting_api_base": {
+        "type": "text", "label": "API 地址", "group": "接口", "advanced": True,
+        "path": "settings.api_base", "default": "https://apii.xianyuw.cn",
+        "help": "换域名/代理用",
+    },
+    "setting_timeout_sec": {
+        "type": "number", "label": "接口超时", "group": "接口", "advanced": True,
+        "path": "settings.timeout_sec", "default": 20, "min": 5, "max": 120, "step": 1, "unit": "秒",
+        "help": "搜索 / 详情 / 签名 统一超时",
+    },
+    "setting_cookie_163": {
+        "type": "password", "label": "网易云 Cookie（可选）", "group": "接口", "advanced": True,
+        "path": "settings.cookie_163", "default": "",
+        "help": "有就传给 cookie= 参数，优先用它取直链",
+    },
+    "setting_cookie_qq": {
+        "type": "password", "label": "QQ 音乐 Cookie（可选）", "group": "接口", "advanced": True,
+        "path": "settings.cookie_qq", "default": "",
+        "help": "有就传给 cookie= 参数，优先用它取直链",
+    },
+    "setting_cookie_kugou": {
+        "type": "password", "label": "酷狗 Cookie（可选）", "group": "接口", "advanced": True,
+        "path": "settings.cookie_kugou", "default": "",
+        "help": "有就传给 cookie= 参数，优先用它取直链",
+    },
+    "setting_detail_cache_sec": {
+        "type": "number", "label": "直链缓存", "group": "接口", "advanced": True,
+        "path": "settings.detail_cache_sec", "default": 600, "min": 0, "max": 7200, "step": 60, "unit": "秒",
+        "help": "同（平台,id,音质）的详情/直链缓存，少扣配额；0=不缓存",
+    },
+
+    # ---------------- 回复模板 ----------------
+    "msg_usage": {
+        "type": "textarea", "label": "用法提示", "group": "回复模板", "rows": 6,
+        "path": "messages.usage",
+        "help": "点歌没带关键词时显示；无占位符",
+        "default": "🎵 点歌用法：\n点歌 <歌名> [歌手]\n网易云点歌 <歌名> [歌手]\nQQ音乐点歌 <歌名> [歌手]\n酷狗音乐点歌 <歌名> [歌手]\n例：点歌 晴天 周杰伦",
+    },
+    "msg_not_found": {
+        "type": "text", "label": "没搜到", "group": "回复模板",
+        "path": "messages.not_found",
+        "help": "占位符：{keyword}",
+        "default": "😥 没搜到「{keyword}」相关的歌",
+    },
+    "msg_no_key": {
+        "type": "text", "label": "未配置 Token", "group": "回复模板",
+        "path": "messages.no_key",
+        "help": "没有填 settings.api_key 时显示；无占位符",
+        "default": "⚠️ 还没配置 API Token：请在面板「音乐解析」设置页填 API Token",
+    },
+    "msg_api_error": {
+        "type": "text", "label": "接口出错", "group": "回复模板",
+        "path": "messages.api_error",
+        "help": "占位符：{err}",
+        "default": "❌ 点歌接口出错：{err}",
+    },
+    "msg_no_url": {
+        "type": "textarea", "label": "没有直链", "group": "回复模板", "rows": 3,
+        "path": "messages.no_url",
+        "help": "占位符：{title} {notice} {link}",
+        "default": "⚠️ 没拿到《{title}》的直链：{notice}\n{link}",
+    },
+    "msg_expired": {
+        "type": "text", "label": "列表过期", "group": "回复模板",
+        "path": "messages.expired",
+        "help": "无占位符",
+        "default": "⌛ 这个列表过期了，请重新点歌",
+    },
+    "msg_voice_fail": {
+        "type": "text", "label": "语音失败", "group": "回复模板",
+        "path": "messages.voice_fail",
+        "help": "语音发送失败时提示",
+        "default": "语音发送失败（卡片已发）",
+    },
+    "msg_list_header": {
+        "type": "text", "label": "列表副标题", "group": "回复模板",
+        "path": "messages.list_header",
+        "help": "占位符：{count}",
+        "default": "✨ 为你找到以下歌曲（共 {count} 首）",
+    },
+    "msg_usage_hint": {
+        "type": "text", "label": "列表底部提示", "group": "回复模板",
+        "path": "messages.usage_hint",
+        "help": "占位符：{ttl}",
+        "default": "点击歌名打开播放页 · 点按钮或回复序号选歌（{ttl} 秒内有效）",
+    },
+    "msg_throttle": {
+        "type": "text", "label": "太频繁", "group": "回复模板",
+        "path": "messages.throttle",
+        "help": "同一会话两次点歌间隔太短时提示",
+        "default": "⏳ 慢点，等会儿再点歌",
+    },
+}
+
+
+DEFAULT_CONFIG = {
+    "commands": {
+        "search": "点歌",
+        "search_163": "网易云点歌",
+        "search_qq": "QQ音乐点歌",
+        "search_kugou": "酷狗音乐点歌",
+        "kugou_alias": "酷狗点歌",
+        "enable": "开启点歌",
+        "disable": "关闭点歌",
+        "refresh_prefix": "刷新列表",
+        "pick_prefix": "点歌选",
+    },
+    "settings": {
+        "enabled": True,
+        "one_click_first": False,
+        "default_platform": "netease",
+        "max_results": 10,
+        "quality": "standard",
+        "send_card": True,
+        "send_voice": True,
+        "voice_seconds": 30,
+        "voice_start_sec": 0,
+        "session_ttl_sec": 300,
+        "min_interval_sec": 1,
+        "api_key": "",
+        "api_base": "https://apii.xianyuw.cn",
+        "timeout_sec": 20,
+        "cookie_163": "",
+        "cookie_qq": "",
+        "cookie_kugou": "",
+        "detail_cache_sec": 600,
+    },
+    "messages": {
+        "usage": "🎵 点歌用法：\n点歌 <歌名> [歌手]\n网易云点歌 <歌名> [歌手]\nQQ音乐点歌 <歌名> [歌手]\n酷狗音乐点歌 <歌名> [歌手]\n例：点歌 晴天 周杰伦",
+        "not_found": "😥 没搜到「{keyword}」相关的歌",
+        "no_key": "⚠️ 还没配置 API Token：请在面板「音乐解析」设置页填 API Token",
+        "api_error": "❌ 点歌接口出错：{err}",
+        "no_url": "⚠️ 没拿到《{title}》的直链：{notice}\n{link}",
+        "expired": "⌛ 这个列表过期了，请重新点歌",
+        "voice_fail": "语音发送失败（卡片已发）",
+        "list_header": "✨ 为你找到以下歌曲（共 {count} 首）",
+        "usage_hint": "点击歌名打开播放页 · 点按钮或回复序号选歌（{ttl} 秒内有效）",
+        "throttle": "⏳ 慢点，等会儿再点歌",
+    },
+}
+
+
+# ========== 路径 / 配置 ==========
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(PLUGIN_DIR)
+DATA_DIR = os.path.join(BASE_DIR, "data")
+CONFIG_FILE = os.path.join(DATA_DIR, "music_parser_config.json")
+TMP_DIR = os.path.join(DATA_DIR, "music_parser_tmp")
+
+_CONFIG = {}
+
+
+def _deep_merge(base, cur):
+    out = dict(base)
+    for k, v in (cur or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _load_config():
+    global _CONFIG
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            raw = json.load(f) or {}
+    except Exception:
+        raw = {}
+    _CONFIG = _deep_merge(DEFAULT_CONFIG, raw)
+    return _CONFIG
+
+
+def _save_config():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = CONFIG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_CONFIG, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CONFIG_FILE)
+    except Exception as e:
+        print(f"[音乐解析] 保存配置失败: {e}")
+
+
+def _s(key, default=None):
+    v = (_CONFIG.get("settings") or {}).get(key, default)
+    return default if v is None else v
+
+
+def _m(key, default=""):
+    v = (_CONFIG.get("messages") or {}).get(key)
+    if v in (None, ""):
+        v = (DEFAULT_CONFIG.get("messages") or {}).get(key, default)
+    return str(v or default)
+
+
+def _f(key, **kw):
+    tmpl = _m(key)
+    try:
+        return tmpl.format(**kw)
+    except Exception:
+        return tmpl
+
+
+def _cmdword(key, default=""):
+    return str((_CONFIG.get("commands") or {}).get(key) or default or "").strip()
+
+
+# ========== 平台 / 接口 ==========
+PLATFORMS = {
+    "netease": {"api": "163-music-search", "label": "网易云音乐", "badge": "网易云", "format": "netease"},
+    "qq": {"api": "qq-music-search", "label": "QQ音乐", "badge": "QQ", "format": "qq"},
+    "kugou": {"api": "kugou-music-search", "label": "酷狗音乐", "badge": "酷狗", "format": "kugou"},
+}
+
+
+class MusicApiError(Exception):
+    pass
+
+
+def _cookie(platform):
+    key = "cookie_163" if platform == "netease" else "cookie_" + platform
+    return str(_s(key, "") or "").strip()
+
+
+def _api_get(path, params):
+    """调 apii.xianyuw.cn；失败抛 MusicApiError（message 已可直接给用户看）。"""
+    base = str(_s("api_base", "https://apii.xianyuw.cn") or "").rstrip("/")
+    key = str(_s("api_key", "") or "").strip()
+    if not key:
+        raise MusicApiError("未配置 API Token")
+    p = dict(params or {})
+    try:
+        timeout = float(_s("timeout_sec", 20) or 20)
+    except Exception:
+        timeout = 20.0
+    try:
+        r = requests.get(base + "/api/v1/" + path, params=p,
+                         headers={"Authorization": "Bearer " + key,
+                                  "User-Agent": "NestBot-MusicParser/1.0"},
+                         timeout=timeout)
+    except Exception as e:
+        raise MusicApiError(f"网络错误 {type(e).__name__}")
+    try:
+        data = r.json()
+    except Exception:
+        raise MusicApiError(f"HTTP {r.status_code} 非 JSON 响应")
+    code = data.get("code") if isinstance(data, dict) else None
+    if r.status_code >= 400 or (code not in (200, "200", 0, "0", None)):
+        msg = ""
+        if isinstance(data, dict):
+            msg = str(data.get("msg") or data.get("message") or "")
+        raise MusicApiError(msg or f"HTTP {r.status_code}")
+    return data
+
+
+def _search(platform, keyword):
+    p = PLATFORMS.get(platform) or PLATFORMS["netease"]
+    params = {"msg": keyword}
+    ck = _cookie(platform)
+    if ck:
+        params["cookie"] = ck
+    data = _api_get(p["api"], params).get("data")
+    if isinstance(data, dict):
+        data = [data]
+    return [x for x in (data or []) if isinstance(x, dict)]
+
+
+_DETAIL_CACHE = {}
+_DETAIL_CACHE_LOCK = threading.Lock()
+
+
+def _detail(platform, song_id):
+    p = PLATFORMS.get(platform) or PLATFORMS["netease"]
+    br = str(_s("quality", "standard") or "standard")
+    ck_key = (platform, str(song_id), br)
+    try:
+        ttl = float(_s("detail_cache_sec", 600) or 0)
+    except Exception:
+        ttl = 0
+    if ttl > 0:
+        with _DETAIL_CACHE_LOCK:
+            hit = _DETAIL_CACHE.get(ck_key)
+        if hit and time.time() - hit[0] <= ttl:
+            return hit[1]
+    params = {"id": str(song_id), "br": br}
+    ck = _cookie(platform)
+    if ck:
+        params["cookie"] = ck
+    data = _api_get(p["api"], params).get("data")
+    if not isinstance(data, dict):
+        data = {}
+    if ttl > 0 and data:
+        with _DETAIL_CACHE_LOCK:
+            _DETAIL_CACHE[ck_key] = (time.time(), data)
+    return data
+
+
+def _make_ark(platform, detail):
+    p = PLATFORMS.get(platform) or PLATFORMS["netease"]
+    params = {
+        "url": str(detail.get("url") or ""),
+        "song": str(detail.get("title") or ""),
+        "singer": str(detail.get("author") or ""),
+        "cover": str(detail.get("cover") or ""),
+        "jump": str(detail.get("link") or ""),
+        "format": p["format"],
+    }
+    data = _api_get("qq-musicark", params).get("data")
+    return data if isinstance(data, dict) else None
+
+
+# ========== 会话（token → 搜索列表） ==========
+_SESSIONS = {}
+_LAST = {}          # (聊天键, uid) -> token：纯数字选歌用
+_LAST_API_AT = {}   # 会话键 -> 上次点歌时间（限速）
+_LOCK = threading.RLock()
+
+
+def _session_scope(event):
+    if event.get("message_type") == "group":
+        return "group", str(event.get("group_id") or "")
+    return "private", str(event.get("user_id") or "")
+
+
+def _chat_key(event):
+    kind, val = _session_scope(event)
+    return f"{kind}:{val}"
+
+
+def _new_token():
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+def _expired(sess, now=None):
+    now = time.time() if now is None else now
+    try:
+        ttl = float(_s("session_ttl_sec", 300) or 300)
+    except Exception:
+        ttl = 300.0
+    return now - float(sess.get("ts") or 0) > ttl
+
+
+def _scope_match(sess, event):
+    kind, val = _session_scope(event)
+    if kind != sess.get("scope_kind"):
+        return False
+    return val == str(sess.get("scope_val") or "")
+
+
+def _allow_api(skey):
+    try:
+        gap = float(_s("min_interval_sec", 1) or 0)
+    except Exception:
+        gap = 0.0
+    now = time.time()
+    with _LOCK:
+        last = _LAST_API_AT.get(skey, 0.0)
+        if gap > 0 and now - last < gap:
+            return False
+        _LAST_API_AT[skey] = now
+        if len(_LAST_API_AT) > 2000:
+            for k in list(_LAST_API_AT)[:1000]:
+                _LAST_API_AT.pop(k, None)
+    return True
+
+
+# ========== 文案 / 卡片 ==========
+def _link_for(platform, item):
+    link = str(item.get("link") or "").strip()
+    if link:
+        return link
+    sid = str(item.get("id") or "").strip()
+    if not sid:
+        return ""
+    if platform == "qq":
+        return f"https://i.y.qq.com/v8/playsong.html?songmid={sid}&type=0"
+    if platform == "kugou":
+        return f"https://www.kugou.com/song/#hash={sid}"
+    return ""
+
+
+def _fmt_duration(item):
+    s = str(item.get("duration_str") or "").strip()
+    if s:
+        return s
+    try:
+        sec = int(float(item.get("duration") or 0))
+        if sec > 0:
+            return f"{sec // 60:02d}:{sec % 60:02d}"
+    except Exception:
+        pass
+    return ""
+
+
+def build_list_md(platform, keyword, items):
+    """列表卡片 markdown（照用户截图的版式）：标题 / 副标题 / 01..N 编号 + 歌手行。"""
+    p = PLATFORMS.get(platform) or PLATFORMS["netease"]
+    lines = [f"### ♫ {p['badge']}点歌 ♫",
+             _f("list_header", count=len(items)),
+             ""]
+    for i, it in enumerate(items, 1):
+        title = str(it.get("title") or "").strip() or "（未知歌曲）"
+        link = _link_for(platform, it)
+        if link:
+            lines.append(f"{i:02d}. [{title}]({link}) ↗")
+        else:
+            lines.append(f"{i:02d}. {title}")
+        bits = []
+        author = str(it.get("author") or "").strip()
+        album = str(it.get("album") or "").strip()
+        dur = _fmt_duration(it)
+        quality = str(it.get("quality") or "").strip()
+        if author:
+            bits.append(f"🎤 {author}")
+        if album:
+            bits.append(f"💿 {album}")
+        if dur:
+            bits.append(f"⏱ {dur}")
+        if quality:
+            bits.append(f"🎧 {quality}")
+        if bits:
+            lines.append("    " + " | ".join(bits))
+        lines.append("")
+    lines.append("────────────")
+    lines.append(_f("usage_hint", ttl=int(_s("session_ttl_sec", 300) or 300)))
+    return "\n".join(lines)
+
+
+def build_keyboard(token, items):
+    """选歌按钮（5 个一行，最多 4 行）+ 末尾「刷新列表」按钮。"""
+    prefix = _cmdword("pick_prefix", "点歌选")
+    refresh = _cmdword("refresh_prefix", "刷新列表")
+    rows = []
+    cur = []
+    for i, it in enumerate(items[:20], 1):
+        title = str(it.get("title") or "").strip()
+        label = f"{i:02d} {title}"[:14] or f"{i:02d}"
+        cur.append({
+            "id": f"music_{token}_{i}",
+            "render_data": {"label": label, "visited_label": label, "style": 1},
+            "action": {"type": 2, "data": f"{prefix} {token} {i}", "enter": True,
+                       "permission": {"type": 2},
+                       "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
+        })
+        if len(cur) == 5:
+            rows.append({"buttons": cur})
+            cur = []
+    if cur:
+        rows.append({"buttons": cur})
+    rows = rows[:4]
+    rows.append({"buttons": [{
+        "id": f"music_{token}_r",
+        "render_data": {"label": "刷新列表", "visited_label": "刷新列表", "style": 1},
+        "action": {"type": 2, "data": f"{refresh} {token}", "enter": True,
+                   "permission": {"type": 2},
+                   "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
+    }]})
+    return {"content": {"rows": rows}}
+
+
+# ========== 送达 ==========
+def _send_napcat_json(event, ark):
+    """QQ 音乐 Ark JSON 只能走 NapCat HTTP 直发（官方通道会把它降级成文本）。"""
+    try:
+        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000") or "").rstrip("/")
+        if not base:
+            return False
+        token = str(get_config("ACCESS_TOKEN", "") or "")
+        mt = event.get("message_type")
+        if mt == "group":
+            action, params = "send_group_msg", {"group_id": event.get("group_id")}
+        else:
+            action, params = "send_private_msg", {"user_id": event.get("user_id")}
+        seg = {"type": "json", "data": {"data": json.dumps(ark, ensure_ascii=False)}}
+        params["message"] = [seg]
+        q = f"?access_token={token}" if token else ""
+        r = requests.post(f"{base}/{action}{q}", json=params, timeout=30)
+        try:
+            data = r.json()
+        except Exception:
+            data = {}
+        if data.get("status") == "ok":
+            return True
+        print(f"[音乐解析] NapCat 发卡片失败: {str(data)[:160]}")
+    except Exception as e:
+        print(f"[音乐解析] NapCat 发卡片异常: {type(e).__name__}: {e}")
+    return False
+
+
+def _text_fallback(event, detail, platform):
+    title = str(detail.get("title") or "").strip()
+    author = str(detail.get("author") or "").strip()
+    link = str(detail.get("link") or "").strip() or str(detail.get("url") or "")
+    head = f"🎵 《{title}》" + (f" - {author}" if author else "")
+    send_message(event, head + ("\n" + link if link else ""))
+
+
+def _send_card(event, platform, detail):
+    try:
+        ark = _make_ark(platform, detail)
+    except Exception as e:
+        print(f"[音乐解析] qq-musicark 失败: {type(e).__name__}: {e}")
+        ark = None
+    if ark and _send_napcat_json(event, ark):
+        return True
+    _text_fallback(event, detail, platform)
+    return False
+
+
+def _send_voice(event, detail):
+    """下载直链 → ffmpeg 截段转 wav(16k mono) → base64 record；失败返回 False。"""
+    url = str(detail.get("url") or "").strip()
+    if not url:
+        return False
+    os.makedirs(TMP_DIR, exist_ok=True)
+    stem = f"voice_{int(time.time() * 1000)}"
+    src = os.path.join(TMP_DIR, stem + ".src")
+    out = os.path.join(TMP_DIR, stem + ".wav")
+    try:
+        try:
+            timeout = float(_s("timeout_sec", 20) or 20)
+        except Exception:
+            timeout = 20.0
+        with requests.get(url, stream=True, timeout=max(20.0, timeout * 2), headers={
+                "User-Agent": "Mozilla/5.0 NestBot-MusicParser/1.0"}) as r:
+            if r.status_code >= 400:
+                print(f"[音乐解析] 下载歌曲失败 HTTP {r.status_code}")
+                return False
+            total = 0
+            with open(src, "wb") as f:
+                for chunk in r.iter_content(64 * 1024):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > 80 * 1024 * 1024:
+                        print("[音乐解析] 歌曲文件过大，放弃语音")
+                        return False
+                    f.write(chunk)
+        try:
+            secs = int(_s("voice_seconds", 30) or 30)
+            start = int(_s("voice_start_sec", 0) or 0)
+        except Exception:
+            secs, start = 30, 0
+        cmd = ["ffmpeg", "-y", "-ss", str(start), "-i", src, "-t", str(secs),
+               "-vn", "-ac", "1", "-ar", "16000", out]
+        rr = subprocess.run(cmd, capture_output=True, timeout=120)
+        if rr.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+            print(f"[音乐解析] ffmpeg 转换失败: {str(rr.stderr or b'')[-200:]}")
+            return False
+        if os.path.getsize(out) > 5 * 1024 * 1024:
+            print("[音乐解析] 语音文件超过 5MB，跳过")
+            return False
+        with open(out, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
+        send_message(event, [{"type": "record", "data": {"file": "base64://" + b64}}])
+        return True
+    except Exception as e:
+        print(f"[音乐解析] 语音失败: {type(e).__name__}: {e}")
+        return False
+    finally:
+        for p in (src, out):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+
+
+def _deliver(event, platform, item):
+    """选中的歌：详情 → QQ 音乐卡片 + 语音。"""
+    sid = str(item.get("id") or "").strip()
+    if not sid:
+        send_message(event, _f("api_error", err="歌曲 id 为空"))
+        return False
+    try:
+        detail = _detail(platform, sid)
+    except MusicApiError as e:
+        send_message(event, _f("api_error", err=str(e)))
+        return False
+    def _has_url(d):
+        return bool(str(d.get("url") or "").strip())
+    if not _has_url(detail):
+        rep = str(detail.get("replacementId") or "").strip()
+        if rep and rep != sid:
+            try:
+                detail2 = _detail(platform, rep)
+            except Exception:
+                detail2 = {}
+            if _has_url(detail2):
+                detail = detail2
+    if not _has_url(detail):
+        notice = str(detail.get("notice") or "").strip() or "接口没有返回直链（可能需要 Cookie）"
+        link = str(detail.get("link") or _link_for(platform, item) or "")
+        title = str(detail.get("title") or item.get("title") or "")
+        send_message(event, _f("no_url", title=title, notice=notice, link=link))
+        return False
+    if bool(_s("send_card", True)):
+        try:
+            _send_card(event, platform, detail)
+        except Exception as e:
+            print(f"[音乐解析] 发卡片失败: {type(e).__name__}: {e}")
+    if bool(_s("send_voice", True)):
+        try:
+            if not _send_voice(event, detail):
+                send_message(event, _m("voice_fail"))
+        except Exception as e:
+            print(f"[音乐解析] 发语音失败: {type(e).__name__}: {e}")
+            try:
+                send_message(event, _m("voice_fail"))
+            except Exception:
+                pass
+    return True
+
+
+# ========== 搜索 / 选歌 worker ==========
+def _do_search(event, platform, keyword):
+    try:
+        items = _search(platform, keyword)
+    except MusicApiError as e:
+        msg = str(e)
+        if msg == "未配置 API Token":
+            send_message(event, _m("no_key"))
+        else:
+            send_message(event, _f("api_error", err=msg))
+        return
+    except Exception as e:
+        send_message(event, _f("api_error", err=f"{type(e).__name__}: {e}"))
+        return
+    try:
+        n = int(_s("max_results", 10) or 10)
+    except Exception:
+        n = 10
+    items = items[: max(1, min(20, n))]
+    if not items:
+        send_message(event, _f("not_found", keyword=keyword))
+        return
+    if bool(_s("one_click_first", False)):
+        _deliver(event, platform, items[0])
+        return
+    token = _new_token()
+    kind, val = _session_scope(event)
+    uid = str(event.get("user_id") or "")
+    sess = {"token": token, "ts": time.time(), "platform": platform, "keyword": keyword,
+            "items": items, "scope_kind": kind, "scope_val": val, "uid": uid}
+    with _LOCK:
+        now = time.time()
+        for k in [k for k, v in _SESSIONS.items() if now - float(v.get("ts") or 0) > 7200]:
+            _SESSIONS.pop(k, None)
+        _SESSIONS[token] = sess
+        _LAST[(f"{kind}:{val}", uid)] = token
+        if len(_LAST) > 2000:
+            for k in list(_LAST)[:1000]:
+                _LAST.pop(k, None)
+    try:
+        content = build_list_md(platform, keyword, items)
+        kb = build_keyboard(token, items)
+        send_message(event, [{"type": "markdown",
+                              "data": {"content": content, "keyboard": kb}}])
+    except Exception as e:
+        print(f"[音乐解析] 发列表失败: {type(e).__name__}: {e}")
+        # 兜底：纯文本列表
+        try:
+            send_message(event, build_list_md(platform, keyword, items))
+        except Exception:
+            pass
+
+
+def _do_pick(event, token, idx):
+    with _LOCK:
+        sess = _SESSIONS.get(token)
+    if not sess:
+        return
+    if _expired(sess):
+        with _LOCK:
+            _SESSIONS.pop(token, None)
+        send_message(event, _m("expired"))
+        return
+    if not _scope_match(sess, event):
+        return
+    try:
+        idx = int(idx)
+    except Exception:
+        return
+    items = sess.get("items") or []
+    if idx < 1 or idx > len(items):
+        return
+    with _LOCK:
+        _SESSIONS.pop(token, None)
+    _deliver(event, sess.get("platform") or "netease", items[idx - 1])
+
+
+def _do_refresh(event, token):
+    with _LOCK:
+        sess = _SESSIONS.get(token)
+    if not sess:
+        return
+    if _expired(sess):
+        with _LOCK:
+            _SESSIONS.pop(token, None)
+        send_message(event, _m("expired"))
+        return
+    if not _scope_match(sess, event):
+        return
+    _do_search(event, sess.get("platform") or "netease", sess.get("keyword") or "")
+
+
+def _start_pick(event, token, idx):
+    threading.Thread(target=_do_pick, args=(event, token, idx), daemon=True).start()
+    return True
+
+
+def _start_refresh(event, token):
+    threading.Thread(target=_do_refresh, args=(event, token), daemon=True).start()
+    return True
+
+
+# ========== 开关 / 权限 ==========
+def is_master(user_id):
+    ml = get_config("MASTER_QQ", []) or []
+    if not isinstance(ml, (list, tuple, set)):
+        ml = [ml]
+    return str(user_id) in [str(m) for m in ml]
+
+
+def _cmd_enable(event, raw, kw):
+    if event.get("message_type") == "group":
+        _pt_set(event.get("group_id"), "music_parser", True)
+        send_message(event, "✅ 点歌已在本群开启")
+    else:
+        _CONFIG.setdefault("settings", {})["enabled"] = True
+        _save_config()
+        send_message(event, "✅ 点歌已开启（全局）")
+    return True
+
+
+def _cmd_disable(event, raw, kw):
+    if event.get("message_type") == "group":
+        _pt_set(event.get("group_id"), "music_parser", False)
+        send_message(event, "✅ 点歌已在本群关闭")
+    else:
+        _CONFIG.setdefault("settings", {})["enabled"] = False
+        _save_config()
+        send_message(event, "✅ 点歌已关闭（全局）")
+    return True
+
+
+# ========== 注册表 ==========
+registry = CommandRegistry("音乐解析")
+
+
+def _setup_commands():
+    registry.clear()
+    registry.register("开启点歌", [_cmdword("enable", "开启点歌")], "开启点歌（群内=本群，私聊=全局）",
+                      _cmd_enable, master_only=True, kind="suffix")
+    registry.register("关闭点歌", [_cmdword("disable", "关闭点歌")], "关闭点歌（群内=本群，私聊=全局）",
+                      _cmd_disable, master_only=True, kind="suffix")
+    registry.register("网易云点歌", [_cmdword("search_163", "网易云点歌")], "网易云音乐搜索点歌",
+                      _cmd_search_163, kind="prefix")
+    registry.register("QQ音乐点歌", [_cmdword("search_qq", "QQ音乐点歌")], "QQ音乐搜索点歌",
+                      _cmd_search_qq, kind="prefix")
+    registry.register("酷狗音乐点歌", [_cmdword("search_kugou", "酷狗音乐点歌"), _cmdword("kugou_alias", "酷狗点歌")],
+                      "酷狗音乐搜索点歌", _cmd_search_kugou, kind="prefix")
+    registry.register("点歌", [_cmdword("search", "点歌")], "点歌 <歌名> [歌手]（默认平台）",
+                      _cmd_search_generic, kind="prefix")
+
+
+def _start_search(event, platform, keyword):
+    if not keyword.strip():
+        send_message(event, _m("usage"))
+        return True
+    skey = _chat_key(event)
+    if not _allow_api(skey):
+        send_message(event, _m("throttle"))
+        return True
+    threading.Thread(target=_do_search, args=(event, platform, keyword.strip()), daemon=True).start()
+    return True
+
+
+def _cmd_search_generic(event, raw, kw):
+    plat = str(_s("default_platform", "netease") or "netease")
+    if plat not in PLATFORMS:
+        plat = "netease"
+    rest = raw[len(kw):].strip() if raw.startswith(kw) else raw.strip()
+    return _start_search(event, plat, rest)
+
+
+def _cmd_search_163(event, raw, kw):
+    return _start_search(event, "netease", raw[len(kw):].strip() if raw.startswith(kw) else raw.strip())
+
+
+def _cmd_search_qq(event, raw, kw):
+    return _start_search(event, "qq", raw[len(kw):].strip() if raw.startswith(kw) else raw.strip())
+
+
+def _cmd_search_kugou(event, raw, kw):
+    return _start_search(event, "kugou", raw[len(kw):].strip() if raw.startswith(kw) else raw.strip())
+
+
+def _pick_re():
+    return re.compile(re.escape(_cmdword("pick_prefix", "点歌选")) + r"\s+([A-Za-z0-9_-]{4,})\s+(\d{1,2})")
+
+
+def _refresh_re():
+    return re.compile(re.escape(_cmdword("refresh_prefix", "刷新列表")) + r"\s+([A-Za-z0-9_-]{4,})")
+
+
+# ========== 主入口 ==========
+def handle(event):
+    try:
+        if event.get("post_type") != "message":
+            return False
+        raw = command_text(event).strip()
+        if not raw:
+            return False
+        uid = event.get("user_id", 0)
+
+        # 主人开关命令（不受 enabled / 分群开关影响）
+        if registry.dispatch(event, raw, is_master(uid), master_cmds_only=True):
+            return True
+
+        if not bool(_s("enabled", True)):
+            return False
+        if event.get("message_type") == "group" and not _pt_enabled(event.get("group_id"), "music_parser"):
+            return False
+
+        # 按钮回调（官方会 @ 机器人 → 用正则找，不用 startswith）
+        m = _pick_re().search(raw)
+        if m:
+            return _start_pick(event, m.group(1), int(m.group(2)))
+        m = _refresh_re().search(raw)
+        if m:
+            return _start_refresh(event, m.group(1))
+
+        # 搜索指令（注册表：三个平台前缀 + 通用「点歌」）
+        if registry.dispatch(event, raw, is_master(uid)):
+            return True
+
+        # 手动回序号（同一会话最近一次列表，TTL 内）
+        if raw.isdigit():
+            sk = (_chat_key(event), str(uid))
+            with _LOCK:
+                token = _LAST.get(sk)
+                sess = _SESSIONS.get(token) if token else None
+            if sess and not _expired(sess) and _scope_match(sess, event):
+                return _start_pick(event, token, int(raw))
+        return False
+    except Exception as e:
+        print(f"[音乐解析] handle 异常: {type(e).__name__}: {e}")
+        return False
+
+
+def reload_config():
+    """Web 端保存配置后（SIGUSR1）重新加载 —— 指令词也一起重建。"""
+    _load_config()
+    _setup_commands()
+
+
+# ========== 模块加载 ==========
+def _init_on_load():
+    _load_config()
+    _setup_commands()
+
+
+_init_on_load()

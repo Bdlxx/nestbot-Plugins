@@ -15,6 +15,7 @@
 | `pseudo_persona.py` | 伪人插件 | AI 对话回复、角色扮演，支持 GLM 和 Gemini 双模型 |
 | `video_parser.py` | 视频解析 | 抖音/B站/快手/小红书/TikTok 视频解析去水印 |
 | `haruka.py` | B站推送 | 移植自 [HarukaBot](https://github.com/SK-415/HarukaBot)：B站 UP 主动态/开播/下播推送到群，支持关注管理、@全体、权限开关 |
+| `music_parser.py` | 音乐解析 | 点歌：网易云/QQ音乐/酷狗搜索 → markdown 列表卡片（按钮选歌）→ QQ 音乐 Ark 卡片 + 语音；`开启点歌`/`关闭点歌` |
 
 ## 插件规范（SDK）
 
