@@ -259,6 +259,12 @@ __config_schema__ = {
         "help": "同一会话两次点歌间隔太短时提示",
         "default": "⏳ 慢点，等会儿再点歌",
     },
+    "msg_text_hint": {
+        "type": "text", "label": "文本列表底部提示", "group": "回复模板",
+        "path": "messages.text_hint",
+        "help": "只有普通机器人（无官方）时的列表底部提示；占位符：{count} {ttl}",
+        "default": "发送「序号1」~「序号{count}」选歌 · 发送「语音1」~「语音{count}」只发语音 · {ttl} 秒内有效",
+    },
 }
 
 
@@ -306,6 +312,7 @@ DEFAULT_CONFIG = {
         "list_header": "✨ 为你找到以下歌曲（共 {count} 首）",
         "usage_hint": "点歌名下方的蓝字选歌（就这首 / 语音）· 也可直接回序号 · {ttl} 秒内有效",
         "throttle": "⏳ 慢点，等会儿再点歌",
+        "text_hint": "发送「序号1」~「序号{count}」选歌 · 发送「语音1」~「语音{count}」只发语音 · {ttl} 秒内有效",
     },
 }
 
@@ -623,8 +630,9 @@ def build_list_text(platform, keyword, items):
         title = str(it.get("title") or "").strip() or "（未知歌曲）"
         author = str(it.get("author") or "").strip()
         lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
+        lines.append(f"    序号{i} | 语音{i}")
     lines.append("")
-    lines.append(_f("usage_hint", ttl=int(_s("session_ttl_sec", 300) or 300)))
+    lines.append(_f("text_hint", count=len(items), ttl=int(_s("session_ttl_sec", 300) or 300)))
     return "\n".join(lines)
 
 
@@ -892,6 +900,18 @@ def _do_search(event, platform, keyword):
             print(f"[音乐解析] 发列表文本失败: {type(e).__name__}: {e}")
 
 
+def _latest_token(event):
+    """该用户在这个会话里最近一次列表的 token（未过期且同会话）；没有返回 None。"""
+    uid = str(event.get("user_id") or "")
+    sk = (_chat_key(event), uid)
+    with _LOCK:
+        token = _LAST.get(sk)
+        sess = _SESSIONS.get(token) if token else None
+    if sess and not _expired(sess) and _scope_match(sess, event):
+        return token
+    return None
+
+
 def _do_pick(event, token, idx):
     with _LOCK:
         sess = _SESSIONS.get(token)
@@ -1123,12 +1143,23 @@ def handle(event):
 
         # 手动回序号（同一会话最近一次列表，TTL 内）
         if raw.isdigit():
-            sk = (_chat_key(event), str(uid))
-            with _LOCK:
-                token = _LAST.get(sk)
-                sess = _SESSIONS.get(token) if token else None
-            if sess and not _expired(sess) and _scope_match(sess, event):
+            token = _latest_token(event)
+            if token:
                 return _start_pick(event, token, int(raw))
+            return False
+        # 普通机器人单通道（纯文本列表）：发「序号2」选歌 / 「语音2」只发语音
+        m = re.fullmatch(r"序号\s*(\d{1,2})", raw)
+        if m:
+            token = _latest_token(event)
+            if token:
+                return _start_pick(event, token, int(m.group(1)))
+            return False
+        m = re.fullmatch(r"语音\s*(\d{1,2})", raw)
+        if m:
+            token = _latest_token(event)
+            if token:
+                return _start_voice(event, token, int(m.group(1)))
+            return False
         return False
     except Exception as e:
         print(f"[音乐解析] handle 异常: {type(e).__name__}: {e}")
