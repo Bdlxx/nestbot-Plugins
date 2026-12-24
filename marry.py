@@ -819,6 +819,20 @@ def handle_set_cd(event):
 registry = CommandRegistry("结婚")
 
 
+_MARRY_LOCK = threading.Lock()   # 后台线程串行：结婚数据是读-改-写 JSON，原来同步调用天然串行
+
+
+def _spawn(target, *args):
+    """daemon 后台线程：异常只记日志（收线程不阻塞）；用 _MARRY_LOCK 串行保数据一致"""
+    def _run():
+        try:
+            with _MARRY_LOCK:
+                target(*args)
+        except Exception as e:
+            plog("error", f"后台任务异常: {type(e).__name__}: {e}")
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def _cmd_enable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "marry", True)
@@ -850,33 +864,39 @@ def _cmd_set_cd(event, raw, kw):
 
 
 def _cmd_marry(event, raw, kw):
-    return handle_marriage(event, mode="娶")
+    _spawn(handle_marriage, event)             # 要拉群成员/头像：后台线程
+    return True
 
 
 def _cmd_marry_f(event, raw, kw):
-    return handle_marriage(event, mode="嫁")
+    _spawn(handle_marriage, event, None, "嫁")
+    return True
 
 
 def _cmd_marry_t(event, raw, kw):
     at_qq = extract_at(event)
     if at_qq is None:
         return False
-    return handle_marriage(event, at_qq, mode="娶")
+    _spawn(handle_marriage, event, at_qq, "娶")
+    return True
 
 
 def _cmd_marry_ft(event, raw, kw):
     at_qq = extract_at(event)
     if at_qq is None:
         return False
-    return handle_marriage(event, at_qq, mode="嫁")
+    _spawn(handle_marriage, event, at_qq, "嫁")
+    return True
 
 
 def _cmd_divorce(event, raw, kw):
-    return handle_divorce(event)
+    _spawn(handle_divorce, event)              # 也会发 _reply 卡片（写图/上传素材）
+    return True
 
 
 def _cmd_my_object(event, raw, kw):
-    return handle_my_object(event)
+    _spawn(handle_my_object, event)           # 拉群成员+头像：后台线程
+    return True
 
 
 # 注册指令：名称 / 触发词 / 描述 / 处理函数 / 权限 / 匹配方式

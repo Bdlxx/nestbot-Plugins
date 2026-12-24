@@ -2351,10 +2351,34 @@ def is_privileged(event):
 
 
 _GROUP_ADMIN_CACHE = {}
+_GROUP_ADMIN_FETCHING = set()
+_GROUP_ADMIN_LOCK = threading.Lock()
+
+
+def _fetch_group_admins(gid):
+    """后台拉群成员列表写缓存（收线程不联网）。"""
+    try:
+        base = str(get_config("NAPCAT_HTTP", "") or "").rstrip("/")
+        token = str(get_config("ACCESS_TOKEN", "") or "")
+        params = {"group_id": gid}
+        if token:
+            params["access_token"] = token
+        r = requests.get(base + "/get_group_member_list", params=params, timeout=6)
+        data = r.json() if r.text else {}
+        members = data.get("data") or [] if data.get("status") == "ok" else []
+        _GROUP_ADMIN_CACHE[gid] = (time.time(), members)
+    except Exception:
+        pass
+    finally:
+        with _GROUP_ADMIN_LOCK:
+            _GROUP_ADMIN_FETCHING.discard(gid)
 
 
 def is_group_admin(event):
-    """本群群主/管理员也算有权限（NapCat 成员列表，缓存 60 秒）。"""
+    """本群群主/管理员也算有权限（NapCat 成员列表，缓存 60 秒）。
+
+    收线程不联网——缓存过期就用旧值并后台刷新（没缓存时先 False，刷新完下一条生效）。
+    """
     if is_privileged(event):
         return True
     if event.get("message_type") != "group":
@@ -2365,25 +2389,21 @@ def is_group_admin(event):
         return False
     now = time.time()
     hit = _GROUP_ADMIN_CACHE.get(gid)
-    if not hit or now - hit[0] > 60:
-        try:
-            base = str(get_config("NAPCAT_HTTP", "") or "").rstrip("/")
-            token = str(get_config("ACCESS_TOKEN", "") or "")
-            params = {"group_id": gid}
-            if token:
-                params["access_token"] = token
-            r = requests.get(base + "/get_group_member_list", params=params, timeout=6)
-            data = r.json() if r.text else {}
-            members = data.get("data") or [] if data.get("status") == "ok" else []
-            _GROUP_ADMIN_CACHE[gid] = (now, members)
-            hit = _GROUP_ADMIN_CACHE[gid]
-        except Exception:
+    if (not hit) or now - hit[0] > 60:
+        with _GROUP_ADMIN_LOCK:
+            if gid not in _GROUP_ADMIN_FETCHING:
+                _GROUP_ADMIN_FETCHING.add(gid)
+                try:
+                    threading.Thread(target=_fetch_group_admins, args=(gid,), daemon=True,
+                                     name="pseudo-admin").start()
+                except Exception:
+                    _GROUP_ADMIN_FETCHING.discard(gid)
+        if not hit:
             return False
     for m in (hit[1] or []):
         if str(m.get("user_id") or "") == uid:
             return str(m.get("role") or "") in ("owner", "admin")
     return False
-
 
 def _require_group_admin(event) -> bool:
     if is_group_admin(event):
@@ -2577,39 +2597,56 @@ def _remember_own_msg(message_id):
 
 _reply_owner_cache = {}               # 被回复消息 id -> 是不是机器人发的（重启/丢 id 时兜底）
 _reply_owner_lock = threading.Lock()
+_reply_owner_pending = set()
 
 
 def _reply_is_from_bot(mid, bot_qq, timeout=3):
-    """问 NapCat：这条被回复的消息是不是机器人自己发的（结果缓存）。
+    """问 NapCat：这条被回复的消息是不是机器人自己发的（**收线程不联网**）。
 
-    为什么要问：`_own_msg_ids` 只活在内存里 —— 进程重启后清空，而群友往往回复的是
-    重启前那条消息（线上 22:17 的「摸摸头」就是回复 22:06 的表情包）。
-    只查一次、结果缓存，失败不缓存。
+    命中缓存直接返回；没缓存 → 起后台线程去查并缓存，本次先当 False（下一条生效）。
+    为什么要问：`_own_msg_ids` 只活在内存里 —— 进程重启后清空，而群友往往回复的
+    是重启前那条消息。
     """
     key = str(mid)
     with _reply_owner_lock:
         if key in _reply_owner_cache:
             return _reply_owner_cache[key]
-    try:
-        http = (get_config("NAPCAT_HTTP", "") or "").rstrip("/")
-        tok = get_config("ACCESS_TOKEN", "") or ""
-        if not http or not re.fullmatch(r"-?\d+", key):
-            return False
-        r = requests.post(f"{http}/get_msg", params={"access_token": tok},
-                          json={"message_id": int(key)}, timeout=timeout).json()
-        d = r.get("data") or {}
-        if not d:
-            return False                     # 查不到（消息太旧/被删）：不缓存，下次还能再查
-        uid = str((d.get("sender") or {}).get("user_id") or "")
-        ok = bool(uid) and uid == str(bot_qq)
-        with _reply_owner_lock:
-            _reply_owner_cache[key] = ok
-        if ok:
-            print(f"[AI对话] 被回复的消息 {key} 是机器人自己发的（内存里没记到，已向 NapCat 核对）")
-        return ok
-    except Exception:
-        return False
+    _kick_reply_owner_lookup(key, str(bot_qq), timeout)
+    return False
 
+
+def _kick_reply_owner_lookup(key, bot_qq, timeout=3):
+    if not re.fullmatch(r"-?\d+", key):
+        return
+    with _reply_owner_lock:
+        if key in _reply_owner_cache or key in _reply_owner_pending:
+            return
+        _reply_owner_pending.add(key)
+
+    def _run():
+        try:
+            http = (get_config("NAPCAT_HTTP", "") or "").rstrip("/")
+            tok = get_config("ACCESS_TOKEN", "") or ""
+            if not http:
+                return
+            r = requests.post(f"{http}/get_msg", params={"access_token": tok},
+                              json={"message_id": int(key)}, timeout=timeout).json()
+            d = r.get("data") or {}
+            if not d:
+                return                     # 查不到（消息太旧/被删）：不缓存
+            uid = str((d.get("sender") or {}).get("user_id") or "")
+            ok = bool(uid) and uid == str(bot_qq)
+            with _reply_owner_lock:
+                _reply_owner_cache[key] = ok
+            if ok:
+                print(f"[AI对话] 被回复的消息 {key} 是机器人自己发的（已向 NapCat 核对）")
+        except Exception:
+            pass
+        finally:
+            with _reply_owner_lock:
+                _reply_owner_pending.discard(key)
+
+    threading.Thread(target=_run, daemon=True, name="pseudo-reply-owner").start()
 
 def _is_reply_to_me(event):
     """消息是不是**回复机器人自己的消息**。

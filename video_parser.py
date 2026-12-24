@@ -796,7 +796,13 @@ def _cmd_watch(event, raw, kw=None):
             return _start_direct_parse(event, token, item)
         send_message(event, "视频还在下载中，稍等几秒后再点一次「在线观看」")
         return True
-    _deliver_pending(event, item)
+    # 发送视频/在群判断（_napcat_in_group 会联网）不在收线程做 → 后台线程
+    def _watch_worker():
+        try:
+            _deliver_pending(event, item)
+        except Exception as e:
+            vlog("error", f"在线观看发送异常: {type(e).__name__}: {e}")
+    threading.Thread(target=_watch_worker, daemon=True, name="video-watch").start()
     return True
 
 
