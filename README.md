@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 词库插件 | `wordlib.py` | 关键词匹配回复、签到好感度、自定义昵称、排行榜、赞我、转码 | [文档](docs/plugins/wordlib.md) |
 | B站推送 | `haruka.py` | 移植自 HarukaBot：B站 UP 主开播/动态推送、关注管理、@全体、权限 | [文档](docs/plugins/haruka.md) |
-| 音乐解析 | `music_parser.py` | 点歌：网易云/QQ音乐/酷狗搜索 → 列表卡片 → QQ 音乐卡片/语音 | [文档](docs/plugins/music_parser.md) |
+| 音乐解析 | `music_parser.py` | 点歌：网易云/QQ音乐/酷狗搜索 → 列表卡片 → QQ 音乐卡片/语音/下载音频文件 | [文档](docs/plugins/music_parser.md) |
 | AI 对话 | `pseudo_persona.py` | 普通 + 伪人模式、多模型、识图、分群记忆、语音、表情包 | [文档](docs/plugins/pseudo_persona.md) |
 | 视频解析 | `video_parser.py` | 16 平台视频/图文解析去水印（B站/抖音/快手/小红书/YouTube…） | [文档](docs/plugins/video_parser.md) |
 | JM下载 | `jm_downloader.py` | `jm` 命令下载禁漫本子并转 PDF 分享（配 `jm_worker.py` 子进程） | [文档](docs/plugins/jm_downloader.md) |

@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import secrets
 import subprocess
 import threading
@@ -93,6 +94,11 @@ __config_schema__ = {
         "type": "text", "label": "语音按钮前缀", "group": "指令", "advanced": True,
         "path": "commands.voice_prefix", "default": "点歌语音",
         "help": "每首歌下方「语音N」蓝色文字的回调前缀（一般不用改）",
+    },
+    "cmd_download_prefix": {
+        "type": "text", "label": "下载按钮前缀", "group": "指令", "advanced": True,
+        "path": "commands.download_prefix", "default": "点歌下载",
+        "help": "每首歌下方「下载N」蓝色文字的回调前缀（一般不用改）",
     },
 
     # ---------------- 点歌 ----------------
@@ -236,6 +242,12 @@ __config_schema__ = {
         "help": "语音发送失败时提示",
         "default": "语音发送失败（卡片已发）",
     },
+    "msg_download_fail": {
+        "type": "text", "label": "下载失败", "group": "回复模板",
+        "path": "messages.download_fail",
+        "help": "音频文件发送失败时提示",
+        "default": "音频文件发送失败，请稍后再试",
+    },
     "msg_list_header": {
         "type": "text", "label": "列表副标题", "group": "回复模板",
         "path": "messages.list_header",
@@ -246,7 +258,7 @@ __config_schema__ = {
         "type": "text", "label": "列表底部提示", "group": "回复模板",
         "path": "messages.usage_hint",
         "help": "占位符：{ttl}",
-        "default": "点歌名下方的蓝字选歌（就这首 / 语音）· 也可直接回序号 · {ttl} 秒内有效",
+        "default": "点歌名下方的蓝字选歌（就这首 / 语音 / 下载）· 也可直接回序号 · {ttl} 秒内有效",
     },
     "msg_throttle": {
         "type": "text", "label": "太频繁", "group": "回复模板",
@@ -258,7 +270,7 @@ __config_schema__ = {
         "type": "text", "label": "文本列表底部提示", "group": "回复模板",
         "path": "messages.text_hint",
         "help": "只有普通机器人（无官方）时的列表底部提示；占位符：{count} {ttl}",
-        "default": "发送「序号1」~「序号{count}」选歌 · 发送「语音1」~「语音{count}」只发语音 · {ttl} 秒内有效",
+        "default": "发送「序号1」~「序号{count}」选歌 · 发送「语音1」~「语音{count}」只发语音 · 发送「下载1」~「下载{count}」发音频文件 · {ttl} 秒内有效",
     },
 }
 
@@ -275,6 +287,7 @@ DEFAULT_CONFIG = {
         "refresh_prefix": "刷新列表",
         "pick_prefix": "点歌选",
         "voice_prefix": "点歌语音",
+        "download_prefix": "点歌下载",
     },
     "settings": {
         "enabled": True,
@@ -303,10 +316,11 @@ DEFAULT_CONFIG = {
         "no_url": "⚠️ 没拿到《{title}》的直链：{notice}\n{link}",
         "expired": "⌛ 这个列表过期了，请重新点歌",
         "voice_fail": "语音发送失败（卡片已发）",
+        "download_fail": "音频文件发送失败，请稍后再试",
         "list_header": "✨ 为你找到以下歌曲（共 {count} 首）",
-        "usage_hint": "点歌名下方的蓝字选歌（就这首 / 语音）· 也可直接回序号 · {ttl} 秒内有效",
+        "usage_hint": "点歌名下方的蓝字选歌（就这首 / 语音 / 下载）· 也可直接回序号 · {ttl} 秒内有效",
         "throttle": "⏳ 慢点，等会儿再点歌",
-        "text_hint": "发送「序号1」~「序号{count}」选歌 · 发送「语音1」~「语音{count}」只发语音 · {ttl} 秒内有效",
+        "text_hint": "发送「序号1」~「序号{count}」选歌 · 发送「语音1」~「语音{count}」只发语音 · 发送「下载1」~「下载{count}」发音频文件 · {ttl} 秒内有效",
     },
 }
 
@@ -612,13 +626,14 @@ def _cmd_input(text, show):
 
 
 def build_list_md(platform, keyword, items, token="", napcat_ok=True):
-    """列表 markdown：只显示 歌名 - 歌手；每首下方两个蓝色指令文字「就这首」「语音」。"""
+    """列表 markdown：只显示 歌名 - 歌手；每首下方蓝色指令文字「就这首」「语音」「下载」。"""
     p = PLATFORMS.get(platform) or PLATFORMS["netease"]
     lines = [f"### ♫ {p['badge']}点歌 ♫",
              _f("list_header", count=len(items)),
              ""]
     prefix = _cmdword("pick_prefix", "点歌选")
     vprefix = _cmdword("voice_prefix", "点歌语音")
+    dprefix = _cmdword("download_prefix", "点歌下载")
     for i, it in enumerate(items, 1):
         title = str(it.get("title") or "").strip() or "（未知歌曲）"
         author = str(it.get("author") or "").strip()
@@ -627,7 +642,8 @@ def build_list_md(platform, keyword, items, token="", napcat_ok=True):
             if napcat_ok:
                 pick = _cmd_input(f"{prefix} {i}", "就这首")
                 voice = _cmd_input(f"{vprefix} {i}", "语音")
-                lines.append(f"    {pick} | {voice}")
+                dl = _cmd_input(f"{dprefix} {i}", "下载")
+                lines.append(f"    {pick} | {voice} | {dl}")
             else:
                 # 普通机器人不在群：官方发不了 QQ 音乐卡片 → 只留「就这首」，点了直接发语音
                 pick = _cmd_input(f"{vprefix} {i}", "就这首")
@@ -646,7 +662,7 @@ def build_list_text(platform, keyword, items):
         title = str(it.get("title") or "").strip() or "（未知歌曲）"
         author = str(it.get("author") or "").strip()
         lines.append(f"{i:02d}. {title}" + (f" - {author}" if author else ""))
-        lines.append(f"    序号{i} | 语音{i}")
+        lines.append(f"    序号{i} | 语音{i} | 下载{i}")
     lines.append("")
     lines.append(_f("text_hint", count=len(items), ttl=int(_s("session_ttl_sec", 300) or 300)))
     return "\n".join(lines)
@@ -1005,6 +1021,161 @@ def _do_voice(event, token, idx):
         send_message(event, _m("voice_fail"))
 
 
+def _safe_file_stem(name):
+    """音频文件名：去掉文件系统不接受的字符并限长。"""
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", str(name or ""))
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    return s[:80] or "song"
+
+
+def _audio_ext(url, content_type=""):
+    from urllib.parse import urlparse
+    path = urlparse(str(url or "")).path.lower()
+    for e in (".mp3", ".flac", ".m4a", ".ogg", ".wav", ".aac"):
+        if path.endswith(e):
+            return e
+    ct = str(content_type or "").lower()
+    if "flac" in ct:
+        return ".flac"
+    if "mpeg" in ct or "mp3" in ct:
+        return ".mp3"
+    if "mp4" in ct or "m4a" in ct:
+        return ".m4a"
+    if "ogg" in ct:
+        return ".ogg"
+    return ".mp3"
+
+
+def _audio_share_target():
+    """「下载」的文件落地：返回 (宿主机写入目录, 发给 NapCat 的路径前缀) 或 None。
+
+    Linux+Docker：写 NAPCAT_CACHE_HOST（= napcat/cache/images 挂载点）下 music_dl/，
+                   发给 NapCat 的是容器内路径 /app/cache/images/music_dl/…
+    Windows 原生：写本机目录，发的就是本机路径本身。
+    """
+    try:
+        host = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
+    except Exception:
+        host = ""
+    if not host:
+        host = os.path.join(os.path.expanduser("~"), "napcat", "cache", "images")
+    host_dir = os.path.join(host, "music_dl")
+    try:
+        os.makedirs(host_dir, exist_ok=True)
+    except Exception as e:
+        print(f"[音乐解析] 创建音频共享目录失败: {e}")
+        return None
+    if os.name == "nt":
+        return host_dir, host_dir
+    return host_dir, "/app/cache/images/music_dl"
+
+
+def _send_audio_file(event, detail):
+    """「下载」：下载原音频文件 → 放进 NapCat 能读的共享目录 → 发 file 段到群里。"""
+    url = str(detail.get("url") or "").strip()
+    if not url:
+        return False
+    target = _audio_share_target()
+    if not target:
+        return False
+    host_dir, send_prefix = target
+    try:
+        timeout = float(_s("timeout_sec", 20) or 20)
+    except Exception:
+        timeout = 20.0
+    os.makedirs(TMP_DIR, exist_ok=True)
+    tmp = os.path.join(TMP_DIR, f"dl_{int(time.time() * 1000)}.part")
+    try:
+        ctype = ""
+        with requests.get(url, stream=True, timeout=max(20.0, timeout * 2), headers={
+                "User-Agent": "Mozilla/5.0 NestBot-MusicParser/1.0"}) as r:
+            if r.status_code >= 400:
+                print(f"[音乐解析] 下载音频失败 HTTP {r.status_code}")
+                return False
+            ctype = str(r.headers.get("Content-Type") or "")
+            total = 0
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_content(64 * 1024):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > 200 * 1024 * 1024:
+                        print("[音乐解析] 音频文件过大（>200MB），放弃下载")
+                        return False
+                    f.write(chunk)
+        if not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
+            print("[音乐解析] 下载音频为空")
+            return False
+        title = str(detail.get("title") or "").strip() or "song"
+        author = str(detail.get("author") or "").strip()
+        stem = _safe_file_stem(f"{title} - {author}" if author else title)
+        fname = stem + _audio_ext(url, ctype)
+        dest = os.path.join(host_dir, fname)
+        try:
+            os.replace(tmp, dest)
+        except OSError:
+            shutil.copyfile(tmp, dest)
+        send_path = (send_prefix + "\\" + fname) if os.name == "nt" else (send_prefix + "/" + fname)
+        send_message(event, [{"type": "file", "data": {"file": send_path}}])
+        print(f"[音乐解析] 下载音频已发送: {send_path}")
+        return True
+    except Exception as e:
+        print(f"[音乐解析] 下载音频失败: {type(e).__name__}: {e}")
+        return False
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+
+
+def _do_download(event, token, idx):
+    """点「下载N」：把这一首的原音频文件直接发到群里（不消费 session）。"""
+    with _LOCK:
+        sess = _SESSIONS.get(token)
+    if not sess:
+        return
+    if _expired(sess):
+        with _LOCK:
+            _SESSIONS.pop(token, None)
+        send_message(event, _m("expired"))
+        return
+    if not _scope_match(sess, event):
+        return
+    try:
+        idx = int(idx)
+    except Exception:
+        return
+    items = sess.get("items") or []
+    if idx < 1 or idx > len(items):
+        return
+    platform = sess.get("platform") or "netease"
+    item = items[idx - 1]
+    sid = str(item.get("id") or "").strip()
+    if not sid:
+        return
+    try:
+        detail = _detail(platform, sid)
+    except MusicApiError as e:
+        send_message(event, _f("api_error", err=str(e)))
+        return
+    if not str(detail.get("url") or "").strip():
+        rep = str(detail.get("replacementId") or "").strip()
+        if rep and rep != sid:
+            try:
+                detail = _detail(platform, rep) or detail
+            except Exception:
+                pass
+    if not str(detail.get("url") or "").strip():
+        notice = str(detail.get("notice") or "").strip() or "接口没有返回直链（可能需要 Cookie）"
+        link = _norm_link(detail.get("link")) or _link_for(platform, item) or ""
+        title = str(detail.get("title") or item.get("title") or "")
+        send_message(event, _f("no_url", title=title, notice=notice, link=link))
+        return
+    if not _send_audio_file(event, detail):
+        send_message(event, _m("download_fail"))
+
+
 def _do_refresh(event, token):
     with _LOCK:
         sess = _SESSIONS.get(token)
@@ -1043,6 +1214,11 @@ def _start_pick(event, token, idx):
 
 def _start_voice(event, token, idx):
     _spawn(_do_voice, event, token, idx)
+    return True
+
+
+def _start_download(event, token, idx):
+    _spawn(_do_download, event, token, idx)
     return True
 
 
@@ -1143,6 +1319,11 @@ def _voice_re():
     return re.compile(re.escape(_cmdword("voice_prefix", "点歌语音")) + r"\s+(?:([A-Za-z0-9_-]{4,})\s+)?(\d{1,2})(?!\d)")
 
 
+def _download_re():
+    # 不带 token：点歌下载 1 → 用本会话最近一次列表；旧卡仍兼容 点歌下载 <token> 1
+    return re.compile(re.escape(_cmdword("download_prefix", "点歌下载")) + r"\s+(?:([A-Za-z0-9_-]{4,})\s+)?(\d{1,2})(?!\d)")
+
+
 def _refresh_re():
     return re.compile(re.escape(_cmdword("refresh_prefix", "刷新列表")) + r"\s+([A-Za-z0-9_-]{4,})")
 
@@ -1172,6 +1353,12 @@ def handle(event):
             token = m.group(1) or _latest_token(event)
             if token:
                 return _start_voice(event, token, int(m.group(2)))
+            return False
+        m = _download_re().search(raw)
+        if m:
+            token = m.group(1) or _latest_token(event)
+            if token:
+                return _start_download(event, token, int(m.group(2)))
             return False
         m = _pick_re().search(raw)
         if m:
@@ -1205,6 +1392,12 @@ def handle(event):
             token = _latest_token(event)
             if token:
                 return _start_voice(event, token, int(m.group(1)))
+            return False
+        m = re.fullmatch(r"下载\s*(\d{1,2})", raw)
+        if m:
+            token = _latest_token(event)
+            if token:
+                return _start_download(event, token, int(m.group(1)))
             return False
         return False
     except Exception as e:

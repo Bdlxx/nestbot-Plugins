@@ -1,12 +1,14 @@
 # 音乐解析 / 点歌（music_parser）
 
-`music_parser.py` — 点歌插件：**搜索 → markdown 列表卡片（按钮选歌）→ QQ 音乐 Ark 卡片 / 语音**。
+`music_parser.py` — 点歌插件：**搜索 → markdown 列表卡片（按钮选歌）→ QQ 音乐 Ark 卡片 / 语音 / 下载音频文件**。
 
 ## 指令（默认词，可在配置里改）
 
 - `点歌 <歌名> [歌手]` — 按默认平台搜索（`settings.default_platform`）
 - `网易云点歌 <歌名>` / `QQ音乐点歌 <歌名>` / `酷狗音乐点歌 <歌名>`（别名 `酷狗点歌`）
-- `点歌选 <token> <n>` — 列表卡片上的按钮回调
+- `点歌选 <token> <n>` — 列表卡片上的按钮回调（「就这首」）
+- `点歌语音 <token> <n>` — 列表卡片「语音」/ 纯文本「语音N」：只发一段语音
+- `点歌下载 <token> <n>` — 列表卡片「下载」（纯文本群发「下载N」）：把原音频文件直接发到群里
 - `刷新列表 <token>` — 列表卡片底部的「刷新列表」按钮
 - `<数字>` — 同一会话最近一次列表，直接回序号选歌
 - `开启点歌` / `关闭点歌` — 仅主人；群内=本群 `plugin_toggle`，私聊=全局 `settings.enabled`
@@ -28,8 +30,12 @@
 
 - `data/music_parser_config.json` — 配置
 - `data/music_parser_tmp/` — 临时文件
+- `NAPCAT_CACHE_HOST/music_dl/` — 「下载」的音频文件（NapCat 共享 cache 目录下；Linux 容器里对应 `/app/cache/images/music_dl/`）
+
+The 「下载」flow: 下载直链 → 写进共享 cache 目录 `music_dl/<歌名 - 歌手>.<ext>` → 发 `file` 段（容器路径）；Windows 原生 NapCat 发本机路径。上限 200MB。
 
 ## 三态 / 通道
 
-- 官方单通道时只留「就这首」→ 语音；纯文本群发「序号N / 语音N」。
+- 普通机器人在群：每首歌下方三个入口「就这首 / 语音 / 下载」；纯文本群（无官方卡片）发「序号N / 语音N / 下载N」。
+- 官方单通道（NapCat 不在群）时只留「就这首」→ 语音。
 - 发送走框架的 transport 抽象，双通道（官方+普通）也适用。
