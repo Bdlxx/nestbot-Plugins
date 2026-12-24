@@ -152,9 +152,9 @@ __config_schema__ = {
         "help": "选中后发 qq-musicark 签的 Ark 卡片（走 NapCat 直发；失败回退文本链接）",
     },
     "setting_voice_seconds": {
-        "type": "number", "label": "语音时长", "group": "发送",
-        "path": "settings.voice_seconds", "default": 30, "min": 1, "max": 300, "step": 1, "unit": "秒",
-        "help": "从歌曲开头截多少秒当语音（转 mp3；官方 file_data base64 ≤5MB → 最长约 5 分钟；实测 90s 可发）",
+        "type": "number", "label": "语音时长（0=整首）", "group": "发送",
+        "path": "settings.voice_seconds", "default": 0, "min": 0, "max": 3600, "step": 1, "unit": "秒",
+        "help": "0=发送完整音频（默认）；>0=只截前 N 秒。太大自动降码率压缩（48→32→24→16kbps）保证官方 base64 ≤5MB",
     },
     "setting_voice_start_sec": {
         "type": "number", "label": "语音起始秒", "group": "发送", "advanced": True,
@@ -296,7 +296,7 @@ DEFAULT_CONFIG = {
         "max_results": 10,
         "quality": "standard",
         "send_card": True,
-        "voice_seconds": 30,
+        "voice_seconds": 0,
         "voice_start_sec": 0,
         "session_ttl_sec": 300,
         "min_interval_sec": 1,
@@ -773,10 +773,11 @@ def _send_card(event, platform, detail):
 
 
 def _send_voice(event, detail):
-    """下载直链 → ffmpeg 截段转 mp3(16k mono 48kbps) → base64 record；失败返回 False。
+    """下载直链 → ffmpeg 转 mp3(16k mono) → base64 record；失败返回 False。
 
-    2026-12-25：实测 QQ 官方 voice 上传不是 60s 上限（90s 成功）；限制在「file_data 是
-    base64 ≤5MB」。用 wav 时 180s 就 >5MB 被拒；改 mp3 后 5 分钟也只有 ~1.8MB。
+    2026-12-25：官方 voice 上传不是 60s 上限（90s 成功）；限制在「file_data 是 base64
+    ≤5MB」。默认 voice_seconds=0 → 发**整首**；整首太大时逐级降码率（48→32→24→16kbps）
+    压缩到 base64 塞得下为止。
     """
     url = str(detail.get("url") or "").strip()
     if not url:
@@ -806,19 +807,31 @@ def _send_voice(event, detail):
                         return False
                     f.write(chunk)
         try:
-            secs = int(_s("voice_seconds", 30) or 30)
+            secs = int(_s("voice_seconds", 0) or 0)
             start = int(_s("voice_start_sec", 0) or 0)
         except Exception:
-            secs, start = 30, 0
-        cmd = ["ffmpeg", "-y", "-ss", str(start), "-i", src, "-t", str(secs),
-               "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k", out]
-        rr = subprocess.run(cmd, capture_output=True, timeout=120)
-        if rr.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
-            print(f"[音乐解析] ffmpeg 转换失败: {str(rr.stderr or b'')[-200:]}")
-            return False
-        # 官方 file_data 是 base64（≤5MB）→ 二进制要 ≤ ~3.75MB
-        if os.path.getsize(out) * 4 // 3 + 16 > 5 * 1024 * 1024:
-            print("[音乐解析] 语音 base64 后超过 5MB，跳过")
+            secs, start = 0, 0
+        # 官方 file_data 是 base64 ≤5MB → 二进制要 ≤ ~3.75MB。整首太大就逐级降码率压缩。
+        max_b64 = 5 * 1024 * 1024
+        encoded = False
+        for bitrate in (48, 32, 24, 16):
+            cmd = ["ffmpeg", "-y", "-ss", str(start), "-i", src]
+            if secs > 0:
+                cmd += ["-t", str(secs)]
+            cmd += ["-vn", "-ac", "1", "-ar", "16000",
+                    "-c:a", "libmp3lame", "-b:a", f"{bitrate}k", out]
+            rr = subprocess.run(cmd, capture_output=True, timeout=300)
+            if rr.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+                print(f"[音乐解析] ffmpeg 转换失败: {str(rr.stderr or b'')[-200:]}")
+                return False
+            size = os.path.getsize(out)
+            print(f"[音乐解析] 语音编码 {bitrate}k → {size / 1024:.0f}KB"
+                  + ("（整首）" if secs <= 0 else f"（截 {secs}s）"))
+            if size * 4 // 3 + 16 <= max_b64:
+                encoded = True
+                break
+        if not encoded:
+            print("[音乐解析] 语音压到 16k 后 base64 仍超过 5MB，跳过")
             return False
         with open(out, "rb") as f:
             b64 = base64.b64encode(f.read()).decode()
