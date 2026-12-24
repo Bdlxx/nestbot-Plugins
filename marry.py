@@ -11,6 +11,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+try:
+    from utils.paths import data_dir as _pd_data_dir, home_dir as _pd_home_dir
+except Exception:
+    def _pd_data_dir():
+        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+    def _pd_home_dir():
+        return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils.api import (send_message, prefer_transport, official_bound,
                        upload_markdown_image)
 from utils.config import get_config, get_master_qq, get_napcat_http, get_access_token
@@ -62,7 +70,7 @@ def _public_avatar(avatar_url, qq):
     """把头像下载到面板静态目录，返回自家公网 URL（官方拉 qlogo 不稳时用）。"""
     try:
         import os as _os
-        root = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+        root = _pd_home_dir()
         outdir = _os.path.join(root, "web", "panel", "covers")
         _os.makedirs(outdir, exist_ok=True)
         out = _os.path.join(outdir, f"avatar_{qq}.jpg")
@@ -135,8 +143,7 @@ def _send_marry_card(event, text, avatar_url=""):
             if qq and img.startswith("http"):
                 try:
                     import os as _os
-                    root = _os.path.dirname(_os.path.dirname(_os.path.dirname(
-                        _os.path.abspath(__file__))))
+                    root = _pd_home_dir()
                     fp = _os.path.join(root, "web", "panel", "covers", f"avatar_{qq}.jpg")
                     with open(fp, "rb") as f:
                         ref = upload_markdown_image(f.read())
@@ -386,7 +393,7 @@ __config_schema__ = {
 
 
 # ========== 可配置命令和回复 ==========
-_CFG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "marry_config.json")
+_CFG_FILE = os.path.join(_pd_data_dir(), "marry_config.json")
 _CFG = {}
 
 
@@ -454,7 +461,7 @@ MASTER_QQ = get_master_qq()
 NAPCAT_HTTP = get_napcat_http()
 ACCESS_TOKEN = get_access_token()
 
-DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+DATA_DIR = _pd_data_dir()
 os.makedirs(DATA_DIR, exist_ok=True)
 
 MARRIAGE_FILE = os.path.join(DATA_DIR, "marriage.json")

@@ -313,8 +313,13 @@ DEFAULT_CONFIG = {
 
 # ========== 路径 / 配置 ==========
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_DIR = os.path.dirname(PLUGIN_DIR)
-DATA_DIR = os.path.join(BASE_DIR, "data")
+try:
+    from utils.paths import instance_dir as _pd_instance_dir, data_dir as _pd_data_dir
+    BASE_DIR = _pd_instance_dir()
+    DATA_DIR = _pd_data_dir()
+except Exception:
+    BASE_DIR = os.path.dirname(PLUGIN_DIR)
+    DATA_DIR = os.path.join(BASE_DIR, "data")
 CONFIG_FILE = os.path.join(DATA_DIR, "music_parser_config.json")
 TMP_DIR = os.path.join(DATA_DIR, "music_parser_tmp")
 

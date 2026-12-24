@@ -686,9 +686,14 @@ from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_se
 from utils.command_registry import CommandRegistry
 from utils.log import log as _log
 import os
+try:
+    from utils.paths import data_dir as _pd_data_dir
+except Exception:
+    def _pd_data_dir():
+        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
 # ============ 表情包（本地库 → [表情:标签]，daemon 无关，纯插件内） ============
-_STICKER_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "stickers")
+_STICKER_DIR = os.path.join(_pd_data_dir(), "stickers")
 _STICKER_INDEX = os.path.join(_STICKER_DIR, "stickers.json")   # 索引跟图放在一起，目录自成一体
 _STICKER_MAX_KB = 400          # 单张上限：base64 帧别太大（1.37 倍膨胀）
 _sticker_tags = {}             # 标签 -> [绝对路径]
@@ -698,12 +703,12 @@ _sticker_state = {}            # 会话 -> {"last": 时间戳, "recent": [路径
 
 # ============ 语音（本地 TTS，piper）============
 _TTS_WORKER = os.path.join(os.path.dirname(__file__), "tts_worker.py")
-_TTS_TMP = os.path.join(os.path.dirname(__file__), "..", "data", "tts_cache")
+_TTS_TMP = os.path.join(_pd_data_dir(), "tts_cache")
 _VOICE_MAX_KB = 1024
 try:
     os.makedirs(_TTS_TMP, exist_ok=True)
 except Exception:
-    _TTS_TMP = os.path.join(os.path.dirname(__file__), "..", "data")
+    _TTS_TMP = os.path.join(_pd_data_dir())
 
 
 def _load_stickers(force=False):
@@ -1533,12 +1538,12 @@ def _notify_master(text, key=""):
 
 
 # ============ 昵称系统（带缓存）============
-USER_DATA_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "user_data.json")
+USER_DATA_FILE = os.path.join(_pd_data_dir(), "user_data.json")
 _nickname_cache = None
 _nickname_mtime = 0
 
 # ============ 长期记忆系统 ============
-LONG_TERM_MEMORY_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "long_term_memory.json")
+LONG_TERM_MEMORY_FILE = os.path.join(_pd_data_dir(), "long_term_memory.json")
 _memory_cache = None
 _memory_mtime = 0
 
@@ -1779,7 +1784,7 @@ def get_nickname(user_id):
     return nicknames.get(str(user_id), None)
 
 # ============ 消息文本配置（与 persona_config.json 合并）============
-_MESSAGES_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "persona_config.json")
+_MESSAGES_FILE = os.path.join(_pd_data_dir(), "persona_config.json")
 _MESSAGES = {}
 
 def _load_messages():
@@ -2136,8 +2141,7 @@ def _dump_config():
     """把 CONFIG 落盘。**不能依赖 save_config()**：迁移发生在模块导入期，
     那时 save_config 还没定义（本轮踩过 NameError 导致迁移没写进文件）。"""
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                            "data", "persona_config.json")
+        path = os.path.join(_pd_data_dir(), "persona_config.json")
         no_save = ("free_n", "window_sec", "step", "recover", "recover_sec",
                    "floor", "gap_base", "strip_peer_names")
         out = {k: v for k, v in CONFIG.items() if k != "persona" and k not in no_save}
@@ -2184,7 +2188,7 @@ def load_config():
     global CONFIG
     try:
         import os
-        config_path = os.path.join(os.path.dirname(__file__), "..", "data", "persona_config.json")
+        config_path = os.path.join(_pd_data_dir(), "persona_config.json")
         if os.path.exists(config_path):
             with open(config_path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
@@ -2203,7 +2207,7 @@ def load_config():
         print(f"[AI对话] 加载配置失败: {e}")
 
 # 配置热更新（文件变化自动重载，无需重启 Bot）
-_PERSONA_CFG_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "persona_config.json")
+_PERSONA_CFG_PATH = os.path.join(_pd_data_dir(), "persona_config.json")
 _PERSONA_CFG_MTIME = 0
 
 
@@ -2273,7 +2277,7 @@ _health_thread = threading.Thread(target=_health_check_loop, daemon=True)
 _health_thread.start()
 
 # 分群独立记忆（带线程锁）
-_HISTORY_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "ai_history.json")
+_HISTORY_FILE = os.path.join(_pd_data_dir(), "ai_history.json")
 _history_lock = threading.Lock()
 
 
@@ -3647,7 +3651,7 @@ def _build_at_segments(text):
 def save_config():
     """保存配置到文件（系统补充指令 persona 为硬编码，不写入/覆盖配置）"""
     import os
-    config_path = os.path.join(os.path.dirname(__file__), "..", "data", "persona_config.json")
+    config_path = os.path.join(_pd_data_dir(), "persona_config.json")
     # 降频参数是"代码设定"的：面板只读显示、插件自己保存时也不落盘，
     # 免得哪天调了代码默认值却被文件里的旧值压住（本轮就踩过 step 停在 0.15）
     _NO_SAVE = ("free_n", "window_sec", "step", "recover", "recover_sec",
@@ -3922,20 +3926,13 @@ def _own_bot_qqs():
     except Exception:
         pass
     try:
-        # 注意：__file__ = <实例>/plugins/pseudo_persona.py，要上溯**三层**才到实例根目录
-        # （instances/ 或 Windows 版的 accounts/），两层只会拿到实例自己 —— 2026-10-08 踩过
-        base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        for name in os.listdir(base):
-            cfg = os.path.join(base, name, "config.json")
-            if not os.path.isfile(cfg):
-                continue
-            try:
-                with open(cfg, encoding="utf-8") as f:
-                    qq = json.load(f).get("BOT_QQ")
-                if qq:
-                    qqs.add(str(qq))
-            except Exception:
-                continue
+        try:
+            from utils.account import all_accounts
+            for _a in all_accounts():
+                if getattr(_a, "qq", ""):
+                    qqs.add(str(_a.qq))
+        except Exception:
+            pass
     except Exception:
         pass
     _own_bot_cache = qqs
@@ -4287,10 +4284,10 @@ _CMD_WH_FIXED = {
 
 def _cmd_wh_files():
     import os
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return [os.path.join(base, "data", f) for f in
+    from utils.paths import data_dir as _dd, instance_dir as _id
+    return [os.path.join(_dd(), f) for f in
             ("wordlib_config.json", "marry_config.json", "jm_downloader_config.json")], \
-           os.path.join(base, "config.json")
+           os.path.join(_id(), "config.json")
 
 
 def _cmd_wh_words():
