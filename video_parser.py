@@ -278,8 +278,20 @@ from utils.config import get_bot_name, get_bot_qq, get_config
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
 from utils.command_registry import CommandRegistry
 
+try:                      # 单进程多账号：同包相对导入 → 每账号独立的 parser_bridge
+    from . import parser_bridge as _pb
+except Exception:         # 旧顶层导入（旧主程序/测试）
+    try:
+        from plugins import parser_bridge as _pb
+    except Exception:
+        _pb = None
+
 # ========== 配置 ==========
-DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+try:
+    from utils.paths import data_dir as _acct_data_dir
+    DATA_DIR = _acct_data_dir()
+except Exception:
+    DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 CONFIG_FILE = os.path.join(DATA_DIR, "video_parser_config.json")
@@ -375,12 +387,12 @@ def reload_config():
     """Web 端保存配置后由主程序（SIGUSR1）通知调用"""
     _load_config()
     try:      # 面板改完"解析总时长上限"立刻生效
-        from plugins.parser_bridge import configure_timeout as _t
+        _t = _pb.configure_timeout
         _t(cfg("parse_timeout", 900))
     except Exception:
         pass
     try:      # 分段路数也立刻生效（缓存清理的开关/阈值由清理线程每轮重读）
-        from plugins.parser_bridge import configure_parallel as _p
+        _p = _pb.configure_parallel
         _p(cfg("download_parallel", 8))
     except Exception:
         pass
@@ -426,7 +438,8 @@ def _cmd_bili_login(event, raw, kw):
     import threading
 
     try:
-        from plugins.parser_bridge import get_cache_dir, host_to_container
+        get_cache_dir = _pb.get_cache_dir
+        host_to_container = _pb.host_to_container
         from video_parser_core.config import PluginConfig as _PCfg
         from video_parser_core.parsers.bilibili.login import BilibiliLogin
 
@@ -483,7 +496,7 @@ def _make_cleaner():
     global _cleaner
     if _cleaner is None:
         try:
-            from plugins.parser_bridge import get_cache_dir
+            get_cache_dir = _pb.get_cache_dir
             from video_parser_core.clean import CacheCleaner
 
             _cleaner = CacheCleaner(get_cache_dir(), get_config=lambda: _CONFIG)
@@ -609,15 +622,16 @@ def react_to_message(message_id, emoji_id=None, turn_on=True):
 
 # ========== 新解析核心接入（astrbot_plugin_parser 复刻版，16 平台）==========
 try:
-    from plugins.parser_bridge import (configure as _pb_configure,
-                                       configure_timeout as _pb_timeout,
-                                       configure_parallel as _pb_parallel,
-                                       host_to_container, get_cache_dir)
+    _pb_configure = _pb.configure
+    _pb_timeout = _pb.configure_timeout
+    _pb_parallel = _pb.configure_parallel
+    host_to_container = _pb.host_to_container
+    get_cache_dir = _pb.get_cache_dir
     import video_parser_core.main as _vpm
 
     def _pb_send(event, segs):
         """核心解析结果 → CQ 段 → WS 发送（event 由核心传入）"""
-        from plugins.parser_bridge import segs_to_cq
+        segs_to_cq = _pb.segs_to_cq
         import utils.api as _api
         try:
             _api.send_message(event, segs_to_cq(segs))
@@ -849,7 +863,7 @@ def _direct_parse_worker(event, token, url):
     图文动态（没有视频 → parse_direct 报 no_video）→ 走普通解析流程直接发图（图文本来就没有卡片）。
     其它失败 → 退回普通解析流程（走 handle_parse 发解析卡片 → 用户点「在线观看」）。
     """
-    from plugins.parser_bridge import handle_direct_parse
+    handle_direct_parse = _pb.handle_direct_parse
 
     res = handle_direct_parse(event, url) or {}
     paths = [str(p) for p in (res.get("paths") or []) if p]
@@ -886,7 +900,7 @@ def _fallback_to_parse(event, url, token, notice="直发失败，已转普通解
     notice 传 "" 时不出提示（图文动态直接发图，没有卡片）。
     """
     try:
-        from plugins.parser_bridge import handle_parse
+        handle_parse = _pb.handle_parse
     except Exception:
         send_message(event, "⚠️ 视频解析失败，请稍后再试")
         return
@@ -907,7 +921,7 @@ def _fallback_to_parse(event, url, token, notice="直发失败，已转普通解
 def _container_path(host_path):
     """宿主机路径 → NapCat 容器内路径（NapCat 在容器里读文件要用这个）"""
     try:
-        from plugins.parser_bridge import host_to_container
+        host_to_container = _pb.host_to_container
         return host_to_container(host_path) or host_path
     except Exception:
         return host_path
@@ -998,7 +1012,7 @@ def _napcat_group(gid):
 def _send_video_to_group(gid, host_path):
     path = host_path
     try:
-        from plugins.parser_bridge import host_to_container
+        host_to_container = _pb.host_to_container
         path = host_to_container(host_path) or host_path
     except Exception:
         pass
@@ -1090,7 +1104,9 @@ def handle(event):
     # 事件线程被卡住，解析期间收到的其它消息（包括「看视频」的回复）会拖到几分钟后才处理
     # （2026-12-01 实测：04:17:20 点的按钮，04:19:23 才回）。
     try:
-        from plugins.parser_bridge import matches_supported_link, handle_parse, configure_react
+        matches_supported_link = _pb.matches_supported_link
+        handle_parse = _pb.handle_parse
+        configure_react = _pb.configure_react
     except Exception as _e:
         vlog("error", f"解析核心不可用: {_e}")
         return False
