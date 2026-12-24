@@ -1015,18 +1015,34 @@ def _do_refresh(event, token):
     _do_search(event, sess.get("platform") or "netease", sess.get("keyword") or "")
 
 
+def _spawn(target, *args):
+    """统一后台线程入口：daemon + 兜底异常只打日志。
+
+    收线程（handle）只做解析/建线程，立刻返回；联网、下载、ffmpeg 全在后台跑，
+    异步任务的异常不能冒泡到分发循环、也不能让别的插件/指令等它。
+    """
+    def _run():
+        try:
+            target(*args)
+        except Exception as e:
+            print(f"[音乐解析] 后台任务异常: {type(e).__name__}: {e}")
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t
+
+
 def _start_pick(event, token, idx):
-    threading.Thread(target=_do_pick, args=(event, token, idx), daemon=True).start()
+    _spawn(_do_pick, event, token, idx)
     return True
 
 
 def _start_voice(event, token, idx):
-    threading.Thread(target=_do_voice, args=(event, token, idx), daemon=True).start()
+    _spawn(_do_voice, event, token, idx)
     return True
 
 
 def _start_refresh(event, token):
-    threading.Thread(target=_do_refresh, args=(event, token), daemon=True).start()
+    _spawn(_do_refresh, event, token)
     return True
 
 
@@ -1088,7 +1104,7 @@ def _start_search(event, platform, keyword):
     if not _allow_api(skey):
         send_message(event, _m("throttle"))
         return True
-    threading.Thread(target=_do_search, args=(event, platform, keyword.strip()), daemon=True).start()
+    _spawn(_do_search, event, platform, keyword.strip())
     return True
 
 
