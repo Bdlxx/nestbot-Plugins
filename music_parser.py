@@ -153,8 +153,8 @@ __config_schema__ = {
     },
     "setting_voice_seconds": {
         "type": "number", "label": "语音时长", "group": "发送",
-        "path": "settings.voice_seconds", "default": 30, "min": 1, "max": 60, "step": 1, "unit": "秒",
-        "help": "从歌曲开头截多少秒当语音（QQ 语音有时长/大小限制）",
+        "path": "settings.voice_seconds", "default": 30, "min": 1, "max": 300, "step": 1, "unit": "秒",
+        "help": "从歌曲开头截多少秒当语音（转 mp3；官方 file_data base64 ≤5MB → 最长约 5 分钟；实测 90s 可发）",
     },
     "setting_voice_start_sec": {
         "type": "number", "label": "语音起始秒", "group": "发送", "advanced": True,
@@ -773,14 +773,18 @@ def _send_card(event, platform, detail):
 
 
 def _send_voice(event, detail):
-    """下载直链 → ffmpeg 截段转 wav(16k mono) → base64 record；失败返回 False。"""
+    """下载直链 → ffmpeg 截段转 mp3(16k mono 48kbps) → base64 record；失败返回 False。
+
+    2026-12-25：实测 QQ 官方 voice 上传不是 60s 上限（90s 成功）；限制在「file_data 是
+    base64 ≤5MB」。用 wav 时 180s 就 >5MB 被拒；改 mp3 后 5 分钟也只有 ~1.8MB。
+    """
     url = str(detail.get("url") or "").strip()
     if not url:
         return False
     os.makedirs(TMP_DIR, exist_ok=True)
     stem = f"voice_{int(time.time() * 1000)}"
     src = os.path.join(TMP_DIR, stem + ".src")
-    out = os.path.join(TMP_DIR, stem + ".wav")
+    out = os.path.join(TMP_DIR, stem + ".mp3")
     try:
         try:
             timeout = float(_s("timeout_sec", 20) or 20)
@@ -807,13 +811,14 @@ def _send_voice(event, detail):
         except Exception:
             secs, start = 30, 0
         cmd = ["ffmpeg", "-y", "-ss", str(start), "-i", src, "-t", str(secs),
-               "-vn", "-ac", "1", "-ar", "16000", out]
+               "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k", out]
         rr = subprocess.run(cmd, capture_output=True, timeout=120)
         if rr.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
             print(f"[音乐解析] ffmpeg 转换失败: {str(rr.stderr or b'')[-200:]}")
             return False
-        if os.path.getsize(out) > 5 * 1024 * 1024:
-            print("[音乐解析] 语音文件超过 5MB，跳过")
+        # 官方 file_data 是 base64（≤5MB）→ 二进制要 ≤ ~3.75MB
+        if os.path.getsize(out) * 4 // 3 + 16 > 5 * 1024 * 1024:
+            print("[音乐解析] 语音 base64 后超过 5MB，跳过")
             return False
         with open(out, "rb") as f:
             b64 = base64.b64encode(f.read()).decode()
