@@ -10,9 +10,14 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from video_parser_core.sender import _setup_sender, segs_to_cq
-from video_parser_core.utils import extract_json_url
-import video_parser_core.main as vpm
+try:                      # 单进程多账号：同包相对导入 → 每账号独立的 core
+    from .video_parser_core.sender import _setup_sender, segs_to_cq
+    from .video_parser_core.utils import extract_json_url
+    from .video_parser_core import main as vpm
+except ImportError:       # 旧顶层导入（旧主程序/测试）
+    from video_parser_core.sender import _setup_sender, segs_to_cq
+    from video_parser_core.utils import extract_json_url
+    import video_parser_core.main as vpm
 
 # NapCat 共享目录映射（宿主机路径 → 容器路径），由 video_parser.py 注入
 _container_fn = None
@@ -139,7 +144,10 @@ def matches_supported_link(text: str) -> bool:
     if not text:
         return False
     try:
-        from video_parser_core.parsers.base import BaseParser
+        try:
+            from .video_parser_core.parsers.base import BaseParser
+        except ImportError:
+            from video_parser_core.parsers.base import BaseParser
         import re as _re
         for cls in BaseParser.get_all_subclass():
             for kw, pat in getattr(cls, "_key_patterns", []) or []:

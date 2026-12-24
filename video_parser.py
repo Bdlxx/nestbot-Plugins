@@ -286,6 +286,23 @@ except Exception:         # 旧顶层导入（旧主程序/测试）
     except Exception:
         _pb = None
 
+
+# 单进程多账号：video_parser_core 也按账号包相对导入 → 每账号独立的 _plugin_instance /
+# cache_dir / sender（顶层 import 是进程级单例，会被第一个账号初始化后锁死，别的账号
+# 解析出来的文件落到第一个账号的 cache 里 → 发送时「识别URL失败」）。
+try:
+    from .video_parser_core import main as _vpc_main
+    from .video_parser_core.config import PluginConfig as _PCfg
+    from .video_parser_core.parsers.bilibili.login import BilibiliLogin
+    from .video_parser_core.clean import CacheCleaner
+    from .video_parser_core import pending as _vpc_pending
+except ImportError:       # 旧顶层导入（旧主程序/测试）
+    from video_parser_core import main as _vpc_main
+    from video_parser_core.config import PluginConfig as _PCfg
+    from video_parser_core.parsers.bilibili.login import BilibiliLogin
+    from video_parser_core.clean import CacheCleaner
+    from video_parser_core import pending as _vpc_pending
+
 # ========== 配置 ==========
 try:
     from utils.paths import data_dir as _acct_data_dir
@@ -440,8 +457,6 @@ def _cmd_bili_login(event, raw, kw):
     try:
         get_cache_dir = _pb.get_cache_dir
         host_to_container = _pb.host_to_container
-        from video_parser_core.config import PluginConfig as _PCfg
-        from video_parser_core.parsers.bilibili.login import BilibiliLogin
 
         _pcfg = _PCfg()
         _pcfg.load_from_video_config(CONFIG_FILE)
@@ -497,7 +512,6 @@ def _make_cleaner():
     if _cleaner is None:
         try:
             get_cache_dir = _pb.get_cache_dir
-            from video_parser_core.clean import CacheCleaner
 
             _cleaner = CacheCleaner(get_cache_dir(), get_config=lambda: _CONFIG)
         except Exception as e:
@@ -627,7 +641,7 @@ try:
     _pb_parallel = _pb.configure_parallel
     host_to_container = _pb.host_to_container
     get_cache_dir = _pb.get_cache_dir
-    import video_parser_core.main as _vpm
+    _vpm = _vpc_main
 
     def _pb_send(event, segs):
         """核心解析结果 → CQ 段 → WS 发送（event 由核心传入）"""
@@ -674,8 +688,6 @@ try:
         import time as _time
         while True:
             try:
-                from video_parser_core.config import PluginConfig as _PCfg
-                from video_parser_core.parsers.bilibili.login import BilibiliLogin
                 _pcfg = _PCfg()
                 _pcfg.load_from_video_config(os.path.join(DATA_DIR, "video_parser_config.json"))
                 login = BilibiliLogin(_pcfg)
@@ -786,8 +798,9 @@ def _cmd_watch(event, raw, kw=None):
     m = re.search(r"看视频\s+([A-Za-z0-9_-]{4,})", str(raw or ""))
     token = m.group(1) if m else ""
     try:
-        from video_parser_core.pending import (get as _get_pending, TTL as _ttl,
-                                               meta as _pending_meta)
+        _get_pending = _vpc_pending.get
+        _ttl = _vpc_pending.TTL
+        _pending_meta = _vpc_pending.meta
         item = _get_pending(token, group_id=str(event.get("group_id") or ""))
     except Exception as e:
         vlog("error", f"取待发送视频失败: {e}")
@@ -868,8 +881,8 @@ def _direct_parse_worker(event, token, url):
     res = handle_direct_parse(event, url) or {}
     paths = [str(p) for p in (res.get("paths") or []) if p]
     if paths:
-        from video_parser_core.pending import (set_paths as _set_paths,
-                                               get as _get_pending)
+        _set_paths = _vpc_pending.set_paths
+        _get_pending = _vpc_pending.get
         _set_paths(token, paths)
         item = _get_pending(token, group_id=str(event.get("group_id") or ""))
         if item:
@@ -1040,7 +1053,8 @@ def on_button_callback(payload):
         return False
     token = m.group(1)
     try:
-        from video_parser_core.pending import get as _get_pending, TTL as _ttl
+        _get_pending = _vpc_pending.get
+        _ttl = _vpc_pending.TTL
         item = _get_pending(token)
     except Exception as e:
         vlog("error", f"按钮回调取视频失败: {e}")
