@@ -70,10 +70,16 @@ def _item_ttl(item: dict) -> int:
     """按条目类型取有效期（URL 待解析 24h / 待发视频 10 分钟）。"""
     return URL_TTL if str((item or {}).get("kind") or "") == "url" else TTL
 
-# <实例>/plugins/video_parser_core/pending.py → <实例>/data/pending_videos.json
-_DATA = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "data", "pending_videos.json")
+# 落盘路径：按当前账号的 data_dir（单进程多账号 → accounts/<QQ>/data/pending_videos.json；
+# 每账号一份模块实例，若再共用一个文件，_items 内存互不可见 → 后保存的会把别的账号新登记的 token 覆盖掉）。
+# 旧单实例 / 无账号上下文（测试）→ 沿旧规则 <实例>/data/pending_videos.json。
+try:
+    from utils.paths import data_dir as _acct_data_dir
+    _DATA = os.path.join(_acct_data_dir(), "pending_videos.json")
+except Exception:
+    _DATA = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "data", "pending_videos.json")
 
 
 def _load() -> None:
