@@ -12,6 +12,20 @@
 - `刷新列表 <token>` — 列表卡片底部的「刷新列表」按钮
 - `<数字>` — 同一会话最近一次列表，直接回序号选歌
 - `开启点歌` / `关闭点歌` — 仅主人；群内=本群 `plugin_toggle`，私聊=全局 `settings.enabled`
+- `QQ音乐登录` / `QQ音乐扫码登录` — 仅主人私聊；发 QQ 登录二维码（官方通道也能发），扫码确认后自动把 cookie_qq 写回所有账号
+
+## QQ 音乐扫码登录 / Cookie 过期提醒（2026-12-27）
+
+- 主人私聊机器人发 **「QQ音乐登录」**（或 `QQ音乐扫码登录`）→ 官方通道发 QQ 登录二维码图片 →
+  手机 QQ 扫码确认 → 自动换 QQ 音乐 musickey（`QQConnectLogin.LoginServer.QQLogin`）→
+  把 `uin / qqmusic_uin / qm_keyst / qqmusic_key` 写成 `settings.cookie_qq` **写回所有账号的**
+  `data/music_parser_config.json`，并发 SIGUSR1 让各账号的插件热加载。
+- 二维码约 2 分钟有效；过期自动刷新最多 2 次；已扫码会提示去手机上确认；拒绝/超时/出错都有提示。
+- 同一时刻只允许一个扫码会话。
+- **Cookie 过期提醒**：QQ 音乐配了 cookie 却拿不到直链（`url` 为空）时，视作 cookie 可能过期 →
+  **私聊主人**（`MASTER_QQ`）：「请私聊我发『QQ音乐登录』…」。所有账号共用 30 分钟节流
+  （`data/music_parser_cookie_alert.json`）；扫码登录成功会清掉节流。
+- 新增配置：`commands.qq_login`（默认 `QQ音乐登录|QQ音乐扫码登录`）。
 
 ## 接口
 

@@ -22,6 +22,7 @@ import secrets
 import subprocess
 import threading
 import time
+import urllib.parse
 
 import requests
 
@@ -78,6 +79,11 @@ __config_schema__ = {
         "type": "text", "label": "关闭点歌", "group": "指令",
         "path": "commands.disable", "default": "关闭点歌",
         "help": "后缀匹配，仅主人：群内=关本群，私聊=关全局",
+    },
+    "cmd_qq_login": {
+        "type": "text", "label": "QQ 音乐扫码登录", "group": "指令", "advanced": True,
+        "path": "commands.qq_login", "default": "QQ音乐登录|QQ音乐扫码登录",
+        "help": "主人私聊：发 QQ 音乐登录二维码（官方通道也能发）→ 扫码后自动更新 cookie_qq（所有账号）",
     },
     "cmd_refresh_prefix": {
         "type": "text", "label": "刷新列表按钮前缀", "group": "指令", "advanced": True,
@@ -284,6 +290,7 @@ DEFAULT_CONFIG = {
         "kugou_alias": "酷狗点歌",
         "enable": "开启点歌",
         "disable": "关闭点歌",
+        "qq_login": "QQ音乐登录|QQ音乐扫码登录",
         "refresh_prefix": "刷新列表",
         "pick_prefix": "点歌选",
         "voice_prefix": "点歌语音",
@@ -875,6 +882,7 @@ def _deliver(event, platform, item):
         link = _norm_link(detail.get("link")) or _link_for(platform, item) or ""
         title = str(detail.get("title") or item.get("title") or "")
         send_message(event, _f("no_url", title=title, notice=notice, link=link))
+        _qqm_check_expired(platform)
         return False
     # 「就这首」只发 QQ 音乐卡片；语音要点「语音」按钮（点歌语音）单独发。
     # 官方单通道（NapCat 不在群）发不了卡片 → 「就这首」退化为只发语音。
@@ -1034,6 +1042,7 @@ def _do_voice(event, token, idx):
         link = _norm_link(detail.get("link")) or _link_for(platform, item) or ""
         title = str(detail.get("title") or item.get("title") or "")
         send_message(event, _f("no_url", title=title, notice=notice, link=link))
+        _qqm_check_expired(platform)
         return
     if not _send_voice(event, detail):
         send_message(event, _m("voice_fail"))
@@ -1189,6 +1198,7 @@ def _do_download(event, token, idx):
         link = _norm_link(detail.get("link")) or _link_for(platform, item) or ""
         title = str(detail.get("title") or item.get("title") or "")
         send_message(event, _f("no_url", title=title, notice=notice, link=link))
+        _qqm_check_expired(platform)
         return
     if not _send_audio_file(event, detail):
         send_message(event, _m("download_fail"))
@@ -1285,6 +1295,9 @@ def _setup_commands():
                       _cmd_enable, master_only=True, kind="suffix")
     registry.register("关闭点歌", [_cmdword("disable", "关闭点歌")], "关闭点歌（群内=本群，私聊=全局）",
                       _cmd_disable, master_only=True, kind="suffix")
+    registry.register("QQ音乐扫码登录", _cmdwords("qq_login", "QQ音乐登录|QQ音乐扫码登录"),
+                      "QQ 音乐扫码登录（主人私聊，官方通道可发二维码）",
+                      _cmd_qqm_login, master_only=True, kind="suffix")
     registry.register("网易云点歌", _cmdwords("search_163", "网易云点歌"),
                       "网易云音乐搜索点歌", _cmd_search_163, kind="prefix")
     registry.register("QQ音乐点歌", _cmdwords("search_qq", "QQ音乐点歌"),
@@ -1344,6 +1357,342 @@ def _download_re():
 
 def _refresh_re():
     return re.compile(re.escape(_cmdword("refresh_prefix", "刷新列表")) + r"\s+([A-Za-z0-9_-]{4,})")
+
+
+
+# ========== QQ 音乐扫码登录（2026-12-27）==========
+# 主人私聊「QQ音乐登录」→ 官方通道发 QQ 登录二维码 → 手机 QQ 扫码确认 →
+# 换到 QQ 音乐 musickey → 写成 cookie_qq 写回所有账号。
+# 协议参照 L-1124/QQMusicApi 的 QQ 扫码链路：
+#   ptqrshow → ptqrlogin → check_sig(p_skey) → graph.qq.com/oauth2.0/authorize(code)
+#   → QQConnectLogin.LoginServer.QQLogin → musickey
+_QQM_APPID = "716027609"
+_QQM_DAID = "383"
+_QQM_AID = "100497308"
+_QQM_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+_QQM_RE = re.compile(r"ptuiCB\((.*?)\)")
+_QQM_ARGS_RE = re.compile(r"'((?:\\.|[^'])*)'")
+_QQM_LOCK = threading.Lock()
+_QQM_ACTIVE = {"on": False}
+_QQM_POLL_SEC = 2.5
+_QQM_TTL = 300.0
+_QQM_MAX_REFRESH = 2
+_COOKIE_ALERT_LOCK = threading.Lock()
+
+
+def _qqm_hash33(text, seed=0):
+    h = int(seed or 0)
+    for ch in str(text or ""):
+        h = (h + ((h << 5) + ord(ch))) & 0x7fffffff
+    return h
+
+
+def _qqm_parse(text):
+    """解析 ptuiCB('code','sub','url','x','msg','nick') → dict（失败 None）。"""
+    m = _QQM_RE.search(str(text or ""))
+    if not m:
+        return None
+    args = _QQM_ARGS_RE.findall(m.group(1))
+    if not args:
+        return None
+    return {"code": args[0],
+            "url": args[2] if len(args) > 2 else "",
+            "msg": args[4] if len(args) > 4 else "",
+            "nick": args[5] if len(args) > 5 else ""}
+
+
+def _qqm_new_qr(sess=None):
+    """取一张 QQ 登录二维码 → (requests.Session, qrsig, png)。"""
+    import requests
+    s = sess if sess is not None else requests.Session()
+    s.headers["User-Agent"] = _QQM_UA
+    r = s.get("https://ssl.ptlogin2.qq.com/ptqrshow", params={
+        "appid": _QQM_APPID, "e": "2", "l": "M", "s": "3", "d": "72", "v": "4",
+        "t": str(time.time()), "daid": _QQM_DAID, "pt_3rd_aid": _QQM_AID,
+    }, headers={"Referer": "https://xui.ptlogin2.qq.com/"}, timeout=15)
+    if r.status_code != 200 or not bytes(r.content or b"").startswith(b"\x89PNG"):
+        raise RuntimeError(f"ptqrshow HTTP {r.status_code}")
+    qrsig = s.cookies.get("qrsig") or ""
+    if not qrsig:
+        raise RuntimeError("ptqrshow 没返回 qrsig")
+    return s, qrsig, r.content
+
+
+def _qqm_poll(sess, qrsig):
+    params = {
+        "u1": "https://graph.qq.com/oauth2.0/login_jump",
+        "ptqrtoken": str(_qqm_hash33(qrsig)),
+        "ptredirect": "0", "h": "1", "t": "1", "g": "1", "from_ui": "1",
+        "ptlang": "2052", "action": f"0-0-{int(time.time() * 1000)}",
+        "js_ver": "20102616", "js_type": "1",
+        "pt_uistyle": "40", "aid": _QQM_APPID, "daid": _QQM_DAID,
+        "pt_3rd_aid": _QQM_AID, "has_onekey": "1",
+    }
+    r = sess.get("https://ssl.ptlogin2.qq.com/ptqrlogin", params=params,
+                 headers={"Referer": "https://xui.ptlogin2.qq.com/"},
+                 cookies={"qrsig": qrsig}, timeout=15)
+    if r.status_code != 200:
+        return None
+    return _qqm_parse(r.text)
+
+
+def _qqm_exchange(sess, redirect_url):
+    """扫码确认后：check_sig → 拿 p_skey → oauth code → QQLogin → 凭证 dict。"""
+    mu = re.search(r"(?:\?|&)uin=(.+?)&service", redirect_url or "")
+    ms = re.search(r"(?:\?|&)ptsigx=(.+?)&s_url", redirect_url or "")
+    if not (mu and ms):
+        raise RuntimeError("确认地址缺 uin/ptsigx")
+    r = sess.get("https://ssl.ptlogin2.graph.qq.com/check_sig", params={
+        "uin": mu.group(1), "pttype": "1", "service": "ptqrlogin",
+        "nodirect": "0", "ptsigx": ms.group(1),
+        "s_url": "https://graph.qq.com/oauth2.0/login_jump",
+        "ptlang": "2052", "ptredirect": "100", "aid": _QQM_APPID,
+        "daid": _QQM_DAID, "j_later": "0", "low_login_hour": "0",
+        "regmaster": "0", "pt_login_type": "3", "pt_aid": "0",
+        "pt_aaid": "16", "pt_light": "0", "pt_3rd_aid": _QQM_AID,
+    }, headers={"Referer": "https://xui.ptlogin2.qq.com/"}, timeout=15,
+        allow_redirects=False)
+    p_skey = sess.cookies.get("p_skey") or r.cookies.get("p_skey") or ""
+    if not p_skey:
+        raise RuntimeError("check_sig 没拿到 p_skey")
+    g_tk = str(_qqm_hash33(p_skey, 5381))
+    data = {
+        "response_type": "code", "client_id": _QQM_AID,
+        "redirect_uri": "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/",
+        "scope": "get_user_info,get_app_friends", "state": "state", "switch": "",
+        "from_ptlogin": "1", "src": "1", "update_auth": "1", "openapi": "1010_1030",
+        "g_tk": g_tk, "auth_time": str(int(time.time()) * 1000),
+        "ui": secrets.token_hex(16),
+    }
+    r2 = sess.post("https://graph.qq.com/oauth2.0/authorize", data=data,
+                   headers={"Referer": "https://xui.ptlogin2.qq.com/"}, timeout=15,
+                   allow_redirects=False)
+    loc = r2.headers.get("Location") or ""
+    mc = re.search(r"(?:[?&])code=([^&]+)", loc)
+    if not mc:
+        raise RuntimeError("oauth authorize 没拿到 code")
+    code = urllib.parse.unquote(mc.group(1))
+    payload = {
+        "comm": {"ct": "24", "cv": "4747474", "platform": "yqq.json", "chid": "0",
+                 "uin": "0", "g_tk": "5381", "g_tk_new_20200303": "5381",
+                 "format": "json", "inCharset": "utf-8", "outCharset": "utf-8",
+                 "notice": "0", "need_new_code": "1", "tmeLoginType": "2"},
+        "req_0": {"module": "QQConnectLogin.LoginServer", "method": "QQLogin",
+                  "param": {"code": code}},
+    }
+    r3 = sess.post("https://u.y.qq.com/cgi-bin/musicu.fcg", json=payload, timeout=20)
+    try:
+        j = r3.json()
+    except Exception:
+        raise RuntimeError(f"QQLogin 非 JSON（HTTP {r3.status_code}）")
+    d = ((j.get("req_0") or {}).get("data") or {}) if isinstance(j, dict) else {}
+    if not isinstance(d, dict) or not d.get("musickey"):
+        raise RuntimeError(f"QQLogin 未返回 musickey: {str(j)[:200]}")
+    return d
+
+
+def _qqm_cookie_of(cred):
+    uin = str(cred.get("str_musicid") or cred.get("musicid") or "").strip()
+    key = str(cred.get("musickey") or "").strip()
+    if not uin or not key:
+        raise RuntimeError("QQ 音乐凭证缺 uin/musickey")
+    return f"uin={uin}; qqmusic_uin={uin}; qm_keyst={key}; qqmusic_key={key}"
+
+
+def _qqm_cookie_alert_path():
+    try:
+        from utils.paths import home_dir
+        return os.path.join(home_dir(), "data", "music_parser_cookie_alert.json")
+    except Exception:
+        return os.path.join(DATA_DIR, "music_parser_cookie_alert.json")
+
+
+def _qqm_save_cookie(cookie):
+    """写 cookie_qq 到「所有账号」的 music_parser_config.json + 当前内存。"""
+    paths = []
+    try:
+        from utils.paths import home_dir
+        acc = os.path.join(home_dir(), "accounts")
+        for nm in sorted(os.listdir(acc)):
+            p = os.path.join(acc, nm, "data", "music_parser_config.json")
+            if os.path.isfile(p):
+                paths.append(p)
+    except Exception:
+        pass
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as f:
+                raw = json.load(f) or {}
+            raw.setdefault("settings", {})["cookie_qq"] = cookie
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(raw, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, p)
+        except Exception as e:
+            print(f"[音乐解析] 写 {p} 的 cookie_qq 失败: {e}")
+    try:
+        _CONFIG.setdefault("settings", {})["cookie_qq"] = cookie
+    except Exception:
+        pass
+    if CONFIG_FILE not in paths:
+        try:
+            _save_config()
+        except Exception:
+            pass
+    try:
+        os.remove(_qqm_cookie_alert_path())
+    except Exception:
+        pass
+    try:
+        import signal
+        if hasattr(signal, "SIGUSR1"):
+            os.kill(os.getpid(), signal.SIGUSR1)
+    except Exception:
+        pass
+
+
+def _qqm_notify_expired():
+    """QQ 音乐 cookie 可能过期 → 私聊主人。全账号共用 30 分钟节流（文件）。"""
+    now = time.time()
+    path = _qqm_cookie_alert_path()
+    with _COOKIE_ALERT_LOCK:
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f) or {}
+        except Exception:
+            d = {}
+        if now - float(d.get("at") or 0) < 1800:
+            return False
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"at": now}, f)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+    text = ("【点歌】QQ 音乐的登录 Cookie 可能已过期 —— 点歌拿不到直链了。\n"
+            "请私聊我发「QQ音乐登录」，用手机 QQ 扫码重新登录。")
+    try:
+        qqs = get_config("MASTER_QQ", []) or []
+        if not isinstance(qqs, (list, tuple, set)):
+            qqs = [qqs]
+        for qq in qqs:
+            try:
+                send_message({"message_type": "private", "user_id": int(qq)}, text)
+            except Exception as e:
+                print(f"[音乐解析] 私聊主人失败: {e}")
+    except Exception:
+        pass
+    return True
+
+
+def _qqm_check_expired(platform):
+    """QQ 音乐配了 cookie 却拿不到直链 → 当作可能过期，私聊主人。"""
+    if platform != "qq":
+        return
+    try:
+        if not _cookie("qq"):
+            return
+        _qqm_notify_expired()
+    except Exception:
+        pass
+
+
+def _qqm_say(event, text):
+    try:
+        send_message(event, text)
+    except Exception as e:
+        print(f"[音乐解析] QQ 音乐登录消息发送失败: {e}")
+
+
+def _qqm_send_png(event, png):
+    seg = [{"type": "image", "data": {
+        "file": "base64://" + base64.b64encode(bytes(png)).decode("ascii")}}]
+    try:
+        send_message(event, seg)
+        return True
+    except Exception as e:
+        print(f"[音乐解析] 发 QQ 音乐登录二维码失败: {e}")
+        return False
+
+
+def _qqm_run(event):
+    try:
+        sess, qrsig, png = _qqm_new_qr()
+    except Exception as e:
+        _qqm_say(event, f"❌ 获取 QQ 音乐登录二维码失败：{type(e).__name__}: {e}")
+        return
+    _qqm_send_png(event, png)
+    _qqm_say(event, "请用手机 QQ 扫码登录 QQ 音乐（和在网页登录 QQ 音乐同一套流程）。\n"
+                    "二维码约 2 分钟有效，过期会自动刷新（最多 2 次）。")
+    deadline = time.time() + _QQM_TTL
+    scanned = 0
+    refreshed = 0
+    while time.time() < deadline:
+        time.sleep(_QQM_POLL_SEC)
+        st = _qqm_poll(sess, qrsig)
+        if not st:
+            continue
+        code = str(st.get("code") or "")
+        if code == "0":
+            try:
+                cred = _qqm_exchange(sess, st.get("url") or "")
+                cookie = _qqm_cookie_of(cred)
+                _qqm_save_cookie(cookie)
+                nick = st.get("nick") or cred.get("nick") or ""
+                _qqm_say(event, f"✅ QQ 音乐登录成功{('：' + nick) if nick else ''}。\n"
+                                "cookie 已更新到所有账号，可以直接点歌了。")
+            except Exception as e:
+                _qqm_say(event, f"❌ QQ 音乐登录失败：{type(e).__name__}: {e}")
+            return
+        if code == "67":
+            if not scanned:
+                scanned = 1
+                _qqm_say(event, "✅ 已扫码，请在手机 QQ 上点击确认登录。")
+            continue
+        if code == "68":
+            _qqm_say(event, "❌ 你在手机上拒绝登录了。")
+            return
+        if code == "65":
+            if refreshed >= _QQM_MAX_REFRESH:
+                _qqm_say(event, "二维码已过期，请重新发送「QQ音乐登录」。")
+                return
+            refreshed += 1
+            scanned = 0
+            try:
+                sess, qrsig, png = _qqm_new_qr(sess)
+            except Exception as e:
+                _qqm_say(event, f"❌ 刷新 QQ 音乐登录二维码失败：{type(e).__name__}: {e}")
+                return
+            _qqm_send_png(event, png)
+            _qqm_say(event, f"二维码过期，已刷新（第 {refreshed} 次），请重新扫码。")
+            continue
+    _qqm_say(event, "QQ 音乐登录超时，请重新发送「QQ音乐登录」。")
+
+
+def _cmd_qqm_login(event, raw, kw):
+    """主人私聊「QQ音乐登录」→ 起后台线程发二维码并轮询。群聊不响应。"""
+    if event.get("message_type") != "private":
+        return False
+    with _QQM_LOCK:
+        if _QQM_ACTIVE["on"]:
+            _qqm_say(event, "⏳ 上一次 QQ 音乐扫码登录还在进行中，请先完成或等它过期。")
+            return True
+        _QQM_ACTIVE["on"] = True
+
+    def run():
+        try:
+            _qqm_run(event)
+        except Exception as e:
+            _qqm_say(event, f"❌ QQ 音乐扫码登录异常：{type(e).__name__}: {e}")
+        finally:
+            with _QQM_LOCK:
+                _QQM_ACTIVE["on"] = False
+
+    threading.Thread(target=run, name="qqmusic-login", daemon=True).start()
+    return True
 
 
 # ========== 主入口 ==========
