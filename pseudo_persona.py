@@ -662,6 +662,63 @@ __config_schema__ = {
         "path": "_note", "advanced": True, "readonly": True, "rows": 8,
         "default": "伪人AI对话插件配置速查：\n· chat_mode 普通/伪人：普通只认 @ 与唤醒词；伪人再加「被回复触发」和「随机接话」\n· 随机接话＝浮点累积器：每条真人消息累加 0~random_reply_acc_max，满 random_reply_acc_threshold 插一句并归零\n· followup_window_sec 续接窗口：刚回过的人接着说也会回（没 @ 也行），每次回复刷新\n· reply_probability 是「被触发后真的回」的概率（1=必回）\n· user_persona 是人设（每个实例各写各的，别互相拷），default_persona 是兜底\n· 表情包/语音：sticker_* / tts_*（语音内容禁止颜文字）；command_labels 启动时自动生成",
     },
+    # ---------------- 2026-12-27：补齐「代码已在用、schema 漏声明」的键 ----------------
+    "memory_llm": {
+        "type": "bool", "label": "长期记忆 LLM 抽取", "group": "参数",
+        "path": "memory_llm",
+        "help": "开启后由当前模型从对话里抽取长期记忆（需模型可用）",
+        "default": True,
+    },
+    "memory_llm_timeout": {
+        "type": "number", "label": "记忆抽取超时", "group": "参数",
+        "path": "memory_llm_timeout", "min": 5, "max": 120, "step": 5, "unit": "秒",
+        "help": "长期记忆抽取调模型时的超时时间",
+        "default": 20,
+    },
+    "sticker_autocollect_max_edge": {
+        "type": "number", "label": "自动收集表情最长边", "group": "表情包", "advanced": True,
+        "path": "sticker_autocollect_max_edge", "min": 64, "max": 2048, "step": 64, "unit": "px",
+        "help": "自动收集的表情包压缩后的最长边像素",
+        "default": 512,
+    },
+    "sticker_autocollect_max_kb": {
+        "type": "number", "label": "自动收集表情大小上限", "group": "表情包", "advanced": True,
+        "path": "sticker_autocollect_max_kb", "min": 50, "max": 1024, "step": 10, "unit": "KB",
+        "help": "自动收集的表情包压缩后大小上限（KB）",
+        "default": 380,
+    },
+    "ignore_private_from": {
+        "type": "list", "label": "忽略这些 QQ 的私聊", "group": "参数", "advanced": True,
+        "path": "ignore_private_from",
+        "help": "来自这些 QQ 的私聊消息直接忽略（同部署其他 bot 的 QQ，防相互回复）",
+        "default": [],
+    },
+    "cmd_set_mode": {
+        "type": "text", "label": "切换对话模式", "group": "指令", "advanced": True,
+        "path": "commands.set_mode", "default": "切换模式",
+        "help": "在普通模式与伪人模式之间切换（仅主人）",
+    },
+    "cmd_remember": {
+        "type": "text", "label": "记住", "group": "指令", "advanced": True,
+        "path": "commands.remember", "default": "记住",
+        "help": "记住一条关于你的信息（记住 <内容>）",
+    },
+    "cmd_forget": {
+        "type": "text", "label": "忘记", "group": "指令", "advanced": True,
+        "path": "commands.forget", "default": "忘记",
+        "help": "忘记关于你的信息（忘记 [关键词]）",
+    },
+    "cmd_my_memory": {
+        "type": "text", "label": "查看我的记忆", "group": "指令", "advanced": True,
+        "path": "commands.my_memory", "default": "查看我的记忆",
+        "help": "查看 AI 记住的关于你的信息",
+    },
+    "cmd_my_memory_alt": {
+        "type": "text", "label": "查看我的记忆（别名）", "group": "指令", "advanced": True,
+        "path": "commands.my_memory_alt", "default": "我的记忆",
+        "help": "「查看我的记忆」的同义触发词",
+    },
+
 }
 
 # ===========================================
@@ -1920,6 +1977,13 @@ CONFIG = {
     "auto_recall_pseudo": False,
     "recall_delay_sec": 60,
     "error_forward_to_master": True,
+
+    # 2026-12-27：schema 漏声明补齐（这些键代码早已在读）的运行时默认值
+    "memory_llm": True,
+    "memory_llm_timeout": 20,
+    "sticker_autocollect_max_edge": 512,
+    "sticker_autocollect_max_kb": 380,
+    "ignore_private_from": [],
 }
 
 # ---------------------------------------------------------------- 模型库

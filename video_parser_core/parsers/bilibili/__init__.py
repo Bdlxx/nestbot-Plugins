@@ -44,6 +44,22 @@ def _stream_urls(stream) -> list[str]:
     return urls
 
 
+def bili_quality_enum(raw):
+    """schema 的 P_1080P → bilibili_api 枚举 _1080P（找不到回 _720P）。"""
+    q = str(raw or "").strip().upper()
+    if q.startswith("P_"):
+        q = "_" + q[2:]
+    return getattr(VideoQuality, q, VideoQuality._720P)
+
+
+def bili_codec_enum(raw):
+    """schema 的 HEVC → bilibili_api 枚举 HEV（找不到回 AVC）。"""
+    n = str(raw or "").strip().upper()
+    if n in ("HEVC", "H265", "H.265"):
+        n = "HEV"
+    return getattr(VideoCodecs, n, VideoCodecs.AVC)
+
+
 class BilibiliParser(BaseParser):
     # 平台信息
     platform: ClassVar[Platform] = Platform(name="bilibili", display_name="B站")
@@ -58,13 +74,11 @@ class BilibiliParser(BaseParser):
             }
         )
 
-        self.video_quality = getattr(
-            VideoQuality, str(self.mycfg.video_quality).upper(), VideoQuality._720P
-        )
-        self.video_codecs = [
-            getattr(VideoCodecs, str(c).upper(), VideoCodecs.AVC)
-            for c in (self.mycfg.video_codec_list or ["AVC"])
-        ]
+        # 2026-12-27：schema 选项是 P_1080P / HEVC，而 bilibili_api 的枚举成员是
+        # _1080P / HEV → 之前 getattr 咬不中，1080P 永远回落 720P、HEVC 永远变 AVC。
+        self.video_quality = bili_quality_enum(self.mycfg.video_quality)
+        self.video_codecs = [bili_codec_enum(c)
+                             for c in (self.mycfg.video_codec_list or ["AVC"])]
         self.login = BilibiliLogin(config)
 
     @handle("b23.tv", r"b23\.tv/[A-Za-z\d\._?%&+\-=/#]+")

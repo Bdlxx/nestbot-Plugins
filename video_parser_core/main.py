@@ -54,6 +54,12 @@ class ParserPlugin:
                 self.cfg.load_from_video_config(self._video_config_path)
             except Exception as e:
                 print(f"[解析器] 加载视频解析配置失败: {e}")
+        # 2026-12-27：Debouncer 在 __init__ 里按默认 30s 固定了 interval（当时配置还没加载）
+        # → 这里 load 完同步一次，debounce_seconds 才真的生效。
+        try:
+            self.debouncer.interval = self.cfg.debounce_interval
+        except Exception:
+            pass
         self.downloader = Downloader(self.cfg)
         self.sender = MessageSender(self.cfg, self.renderer)
         self._register_parser()

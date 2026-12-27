@@ -111,7 +111,7 @@ class PluginConfig:
             xiaoheihe=SimpleNamespace(use_proxy=False,
                 name="xiaoheihe",
                 cookies=""),
-            iwara=SimpleNamespace(use_proxy=False,
+            iwara=SimpleNamespace(use_proxy=False, nsfw="blur", video_quality="Source",
                 name="iwara",
                 cookies=""),
             ncm=SimpleNamespace(use_proxy=False,
@@ -203,6 +203,15 @@ class PluginConfig:
         for src, dst in str_map.items():
             if src in data and data[src]:
                 setattr(self, dst, str(data[src]))
+        # 2026-12-27：配了 proxy 但所有 parser.*.use_proxy 恒 False → base.proxy 永远 None。
+        # 全局 proxy 有值 = 所有平台都走它；清空 = 全关。
+        try:
+            _px = str(data.get("proxy") or "").strip()
+            for _pname, _pcfg in vars(self.parser).items():
+                if hasattr(_pcfg, "use_proxy"):
+                    _pcfg.use_proxy = bool(_px)
+        except Exception:
+            pass
         # 抖音 Cookie → 抖音解析器 cookies
         if data.get("douyin_cookie"):
             try:

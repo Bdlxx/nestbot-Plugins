@@ -234,6 +234,12 @@ __config_schema__ = {
         "path": "download_timeout", "min": 5, "max": 3600, "step": 5, "unit": "秒",
         "help": "解析核心 config.py 也会读这个键；与 browser_timeout 同时存在时以本键为准",
     },
+    "download_connect": {
+        "type": "number", "label": "下载连接超时", "group": "其它", "advanced": True,
+        "path": "download_connect", "min": 3, "max": 120, "step": 1, "unit": "秒",
+        "help": "下载器建立连接（connect）的超时时间（核心 config.py 的 download_connect）",
+        "default": 15,
+    },
     "source_max_size": {
         "type": "number", "label": "大小上限（核心别名）", "group": "其它", "advanced": True,
         "path": "source_max_size", "min": 1, "max": 4096, "step": 1, "unit": "MB",
