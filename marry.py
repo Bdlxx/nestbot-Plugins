@@ -107,18 +107,26 @@ def _public_avatar(avatar_url, qq):
 
 
 def _marry_keyboard():
-    """卡片下方两个指令按钮：点后把「@依星 娶群友/闹离婚」填进输入框，按发送执行。"""
+    """卡片下方两个指令按钮：点后把「@依星 娶群友/闹离婚」填进输入框，按发送执行。
+
+    2026-12-27：按钮文案/发出去的命令都跟 commands.* 走（之前写死 → 改了触发词按钮就失效）。
+    """
     def btn(bid, label, command):
         return {"id": bid,
                 "render_data": {"label": label, "style": 1},
                 "action": {"type": 2, "data": command, "enter": True,
                            "permission": {"type": 2}}}
+    mo = cmd("my_object", "我的对象")
+    mt = cmd("marry_t", "娶")
+    mft = cmd("marry_ft", "嫁")
+    mg = cmd("marry", "娶群友")
+    dv = cmd("divorce", "闹离婚")
     return {"content": {"rows": [
-        {"buttons": [btn("my_object", "我的对象", "我的对象"),
-                     btn("marry_at", "娶@", "娶 "),
-                     btn("marry_at_f", "嫁@", "嫁 ")]},
-        {"buttons": [btn("marry", "娶群友", "娶群友"),
-                     btn("divorce", "闹离婚", "闹离婚")]}]}}
+        {"buttons": [btn("my_object", mo, mo),
+                     btn("marry_at", mt + "@", mt + " "),
+                     btn("marry_at_f", mft + "@", mft + " ")]},
+        {"buttons": [btn("marry", mg, mg),
+                     btn("divorce", dv, dv)]}]}}
 
 
 def _send_marry_card(event, text, avatar_url=""):
@@ -378,6 +386,41 @@ __config_schema__ = {
     "reply_not_number": {
         "type": "text", "label": "请输入数字", "group": "回复模板",
         "path": "replies.not_number", "default": "请输入数字。", "help": "设置概率/CD 时输入非法共用一个模板",
+    },
+
+    "reply_marry_success": {
+        "type": "text", "label": "结婚成功（娶）", "group": "回复模板",
+        "path": "replies.marry_success",
+        "help": "占位符：{nick} 对方昵称、{qq} 对方 QQ",
+        "default": "恭喜你！今天你娶了老婆 {nick}({qq})，祝你们幸福！",
+    },
+    "reply_marry_f_success": {
+        "type": "text", "label": "结婚成功（嫁）", "group": "回复模板",
+        "path": "replies.marry_f_success",
+        "help": "占位符：{nick} 对方昵称、{qq} 对方 QQ",
+        "default": "恭喜你！今天你嫁给了老公 {nick}({qq})，祝你们幸福！",
+    },
+    "reply_object_display": {
+        "type": "text", "label": "我的对象显示", "group": "回复模板",
+        "path": "replies.object_display",
+        "help": "占位符：{role} 老婆/老公、{nick} 对方昵称、{qq} 对方 QQ",
+        "default": "今天你的{role}是 {nick}({qq})",
+    },
+    "reply_enable_group": {
+        "type": "text", "label": "本群开启回执", "group": "回复模板",
+        "path": "replies.enable_group", "help": "无占位符", "default": "结婚已在本群开启",
+    },
+    "reply_enable_global": {
+        "type": "text", "label": "全局开启回执", "group": "回复模板",
+        "path": "replies.enable_global", "help": "无占位符", "default": "结婚已开启",
+    },
+    "reply_disable_group": {
+        "type": "text", "label": "本群关闭回执", "group": "回复模板",
+        "path": "replies.disable_group", "help": "无占位符", "default": "结婚已在本群关闭",
+    },
+    "reply_disable_global": {
+        "type": "text", "label": "全局关闭回执", "group": "回复模板",
+        "path": "replies.disable_global", "help": "无占位符", "default": "结婚已关闭",
     },
 
     # ---------------- 元数据（自动生成/只读）----------------
@@ -676,25 +719,20 @@ def handle_marriage(event, target_qq=None, mode="娶"):
     avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={target_qq}&s=640"
     avatar_file = cache_avatar(avatar_url, target_qq)
     if mode == "娶":
-        line = f"恭喜你！今天你娶了老婆 {target_nick}({target_qq})，祝你们幸福！"
+        line = rep("marry_success",
+                   "恭喜你！今天你娶了老婆 {nick}({qq})，祝你们幸福！",
+                   nick=target_nick, qq=target_qq)
     else:
-        line = f"恭喜你！今天你嫁给了老公 {target_nick}({target_qq})，祝你们幸福！"
+        line = rep("marry_f_success",
+                   "恭喜你！今天你嫁给了老公 {nick}({qq})，祝你们幸福！",
+                   nick=target_nick, qq=target_qq)
     if _send_marry_card(event, line, avatar_url):
         return True
-    if mode == "娶":
-        msg_segments = [
-            {"type": "at", "data": {"qq": str(user_id)}},
-            {"type": "text", "data": {"text": f" 恭喜你！今天你娶了老婆 {target_nick}({target_qq}) "}},
-            {"type": "image", "data": {"file": avatar_file}},
-            {"type": "text", "data": {"text": " 祝你们幸福！"}}
-        ]
-    else:
-        msg_segments = [
-            {"type": "at", "data": {"qq": str(user_id)}},
-            {"type": "text", "data": {"text": f" 恭喜你！今天你嫁给了老公 {target_nick}({target_qq}) "}},
-            {"type": "image", "data": {"file": avatar_file}},
-            {"type": "text", "data": {"text": " 祝你们幸福！"}}
-        ]
+    msg_segments = [
+        {"type": "at", "data": {"qq": str(user_id)}},
+        {"type": "text", "data": {"text": f" {line} "}},
+        {"type": "image", "data": {"file": avatar_file}},
+    ]
     _reply(event, msg_segments)
     return True
 
@@ -769,12 +807,13 @@ def handle_my_object(event):
 
     avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={target_qq}&s=640"
     avatar_file = cache_avatar(avatar_url, target_qq)
-    line = f"今天你的{partner_role}是 {target_nick}({target_qq})"
+    line = rep("object_display", "今天你的{role}是 {nick}({qq})",
+               role=partner_role, nick=target_nick, qq=target_qq)
     if _send_marry_card(event, line, avatar_url):
         return True
     msg_segments = [
         {"type": "at", "data": {"qq": str(user_id)}},
-        {"type": "text", "data": {"text": f" 今天你的{partner_role}是 {target_nick}({target_qq}) "}},
+        {"type": "text", "data": {"text": f" {line} "}},
         {"type": "image", "data": {"file": avatar_file}}
     ]
     _reply(event, msg_segments)
@@ -843,22 +882,22 @@ def _spawn(target, *args):
 def _cmd_enable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "marry", True)
-        _reply(event, "结婚已在本群开启")
+        _reply(event, rep("enable_group", "结婚已在本群开启"))
     else:
         _CFG.setdefault("settings", {})["enabled"] = True
         _save()
-        _reply(event, "结婚已开启")
+        _reply(event, rep("enable_global", "结婚已开启"))
     return True
 
 
 def _cmd_disable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "marry", False)
-        _reply(event, "结婚已在本群关闭")
+        _reply(event, rep("disable_group", "结婚已在本群关闭"))
     else:
         _CFG.setdefault("settings", {})["enabled"] = False
         _save()
-        _reply(event, "结婚已关闭")
+        _reply(event, rep("disable_global", "结婚已关闭"))
     return True
 
 

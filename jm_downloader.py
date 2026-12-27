@@ -38,6 +38,11 @@ __config_schema__ = {
         "path": "commands.detail", "default": "jm详情",
         "help": "触发词：前缀匹配，仅查看元信息不下载（如「jm详情 123456」）",
     },
+    "cmd_update": {
+        "type": "text", "label": "手动更新 jmcomic", "group": "指令",
+        "path": "commands.update", "default": "jm更新",
+        "help": "触发词：精确匹配，仅主人（会安装依赖包）",
+    },
     "cmd_enable": {
         "type": "text", "label": "开启JM下载", "group": "指令",
         "path": "commands.enable", "default": "开启jm下载",
@@ -121,6 +126,36 @@ __config_schema__ = {
         "path": "settings.task_timeout_seconds", "min": 60, "max": 86400, "step": 60, "unit": "秒",
         "help": "单次下载子进程的最长存活时间，超时会被杀掉",
         "default": 1800,
+    },
+    "setting_max_tasks_per_session": {
+        "type": "number", "label": "每会话并发任务上限", "group": "参数", "advanced": True,
+        "path": "settings.max_tasks_per_session", "min": 1, "max": 20, "step": 1,
+        "help": "同一个群/私聊同时允许多少个 JM 下载任务（1=和以前一样；0 也按 1 处理）",
+        "default": 1,
+    },
+    "setting_max_tasks_global": {
+        "type": "number", "label": "全局并发任务上限", "group": "参数", "advanced": True,
+        "path": "settings.max_tasks_global", "min": 0, "max": 100, "step": 1,
+        "help": "所有会话加起来同时最多多少个任务；0=不限",
+        "default": 0,
+    },
+    "setting_http_timeout_seconds": {
+        "type": "number", "label": "发送消息超时", "group": "参数", "advanced": True,
+        "path": "settings.http_timeout_seconds", "min": 5, "max": 300, "step": 5, "unit": "秒",
+        "help": "通过 NapCat HTTP 发消息（撤回前消息等）的请求超时",
+        "default": 30,
+    },
+    "setting_recall_http_timeout_seconds": {
+        "type": "number", "label": "撤回请求超时", "group": "参数", "advanced": True,
+        "path": "settings.recall_http_timeout_seconds", "min": 3, "max": 120, "step": 1, "unit": "秒",
+        "help": "NapCat HTTP delete_msg 撤回请求的超时",
+        "default": 15,
+    },
+    "setting_pdf_send_timeout_seconds": {
+        "type": "number", "label": "PDF 发送超时", "group": "参数", "advanced": True,
+        "path": "settings.pdf_send_timeout_seconds", "min": 10, "max": 600, "step": 10, "unit": "秒",
+        "help": "发送 PDF 文件消息时 NapCat 上传/读取文件的超时",
+        "default": 60,
     },
     "setting_cleanup_delay_seconds": {
         "type": "number", "label": "清理延时", "group": "参数", "advanced": True,
@@ -266,6 +301,7 @@ DEFAULT_CONFIG = {
         "detail": "jm详情",         # 详情指令: jm详情 123456
         "enable": "开启jm下载",      # 开启指令
         "disable": "关闭jm下载",     # 关闭指令
+        "update": "jm更新",          # 手动更新 jmcomic
     },
     "settings": {
         "enabled": True,            # 全局总开关（主人私聊控制 / Web面板）
@@ -277,6 +313,11 @@ DEFAULT_CONFIG = {
         "concurrent_photo": 4,      # 同时下载章节数
         "download_dir": "jm_downloads",  # 图片下载目录（相对 data/）
         "task_timeout_seconds": 1800,    # 单次下载超时（秒）
+        "max_tasks_per_session": 1,      # 每会话并发任务上限
+        "max_tasks_global": 0,           # 全局并发任务上限（0=不限）
+        "http_timeout_seconds": 30,      # NapCat HTTP 发消息超时（秒）
+        "recall_http_timeout_seconds": 15,  # 撤回请求超时（秒）
+        "pdf_send_timeout_seconds": 60,  # PDF 文件消息发送超时（秒）
         "cleanup_delay_seconds": 600,    # 发送文件后延迟清理的时间（秒）。NapCat 是异步读取文件，不能立即删除
         "recall_enabled": False,         # 发送的消息自动撤回（后台开关）
         "recall_seconds": 30,            # 前置消息撤回时间（秒）
@@ -459,13 +500,15 @@ plugins:
 
 
 # ========== 消息撤回 ==========
-def _http_send_msg(event, message, timeout=30):
+def _http_send_msg(event, message, timeout=None):
     """通过 NapCat HTTP 发送消息并返回 message_id（用于撤回/确认真实发送成功）。
-    timeout 默认 30s：发送文件等大消息时 NapCat 需读取文件并上传，10s 可能不够。
+    timeout 默认读 settings.http_timeout_seconds（30s）：发送文件等大消息时 NapCat 需读取文件并上传。
     access_token 放 query 参数（NapCat HTTP 认证在 query/header，body 不识别）；
     消息体用 POST JSON（文件消息段用 GET 传参会报「未知的消息类型：undefined」）"""
     try:
         import requests as _req
+        if timeout is None:
+            timeout = float(cfg("http_timeout_seconds", 30) or 30)
         url = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
         token = get_config("ACCESS_TOKEN", "")
         msg_type = event.get("message_type")
@@ -493,7 +536,8 @@ def _schedule_recall(message_id, seconds):
             url = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
             token = get_config("ACCESS_TOKEN", "")
             r = _req.get(f"{url}/delete_msg",
-                         params={"message_id": message_id, "access_token": token}, timeout=15)
+                         params={"message_id": message_id, "access_token": token},
+                         timeout=float(cfg("recall_http_timeout_seconds", 15) or 15))
             data = r.json()
             if data.get("status") == "ok":
                 print(f"[JM下载] 已撤回消息 {message_id}")
@@ -602,16 +646,24 @@ def _start_task(event, ids, detail_only=False):
                 print(f"[JM下载] 本子 {i} 防抖中，跳过重复下载")
                 return
 
+    token = {"ts": time.time(), "detail_only": detail_only}
     with _task_lock:
-        if group_id in _active_tasks:
+        _lst = _active_tasks.get(group_id) or []
+        _per = int(cfg("max_tasks_per_session", 1) or 1)
+        _glob = int(cfg("max_tasks_global", 0) or 0)
+        _total = sum(len(v) for v in _active_tasks.values())
+        if _per > 0 and len(_lst) >= _per:
             send_message(event, _l("busy"))
             return
-        _active_tasks[group_id] = {"ts": time.time(), "detail_only": detail_only}
-    t = threading.Thread(target=_run_task, args=(event, list(ids), detail_only), daemon=True)
+        if _glob > 0 and _total >= _glob:
+            send_message(event, _l("busy"))
+            return
+        _active_tasks.setdefault(group_id, []).append(token)
+    t = threading.Thread(target=_run_task, args=(event, list(ids), detail_only, token), daemon=True)
     t.start()
 
 
-def _run_task(event, ids, detail_only):
+def _run_task(event, ids, detail_only, token=None):
     group_id = str(event.get("group_id") or event.get("user_id") or 0)
     proc = None
     yml_path = result_path = None
@@ -714,7 +766,17 @@ def _run_task(event, ids, detail_only):
             pass
     finally:
         with _task_lock:
-            _active_tasks.pop(group_id, None)
+            _lst = _active_tasks.get(group_id)
+            if _lst is not None:
+                if token is None:
+                    _active_tasks.pop(group_id, None)
+                else:
+                    try:
+                        _lst.remove(token)
+                    except ValueError:
+                        pass
+                    if not _lst:
+                        _active_tasks.pop(group_id, None)
         # 清理临时 option / result 文件
         for p in (yml_path, result_path):
             if p and os.path.exists(p):
@@ -877,7 +939,8 @@ def _send_pdfs(event, result, task_id=None, recall_list=None):
     for dest, container_path in sent:
         try:
             # 文件消息上传耗时较长，超时放宽到 60s
-            mid = _http_send_msg(event, [{"type": "file", "data": {"file": container_path}}], timeout=60)
+            mid = _http_send_msg(event, [{"type": "file", "data": {"file": container_path}}],
+                             timeout=float(cfg("pdf_send_timeout_seconds", 60) or 60))
             if mid is not None:
                 sent_ok += 1
                 print(f"[JM下载] PDF发送成功: {container_path} (mid={mid})")
@@ -1076,7 +1139,7 @@ def _cmd_download(event, raw, kw):
 # 注册指令：名称 / 触发词 / 描述 / 处理函数 / 权限 / 匹配方式
 registry.register("开启JM下载", [cmd("enable", "开启jm下载")], "开启 JM 下载（群内=本群，私聊=全局）", _cmd_enable, master_only=True, kind="suffix")
 registry.register("关闭JM下载", [cmd("disable", "关闭jm下载")], "关闭 JM 下载（群内=本群，私聊=全局）", _cmd_disable, master_only=True, kind="suffix")
-registry.register("手动更新jmcomic", ["jm更新"], "手动检查并更新 jmcomic 库", _cmd_update, master_only=True)
+registry.register("手动更新jmcomic", [cmd("update", "jm更新")], "手动检查并更新 jmcomic 库", _cmd_update, master_only=True)
 registry.register("查看本子详情", [cmd("detail", "jm详情")], "仅查看本子元信息（不下载），如 jm详情 123456", _cmd_detail, kind="prefix")
 registry.register("下载本子", [cmd("download", "jm")], "下载本子并转 PDF 分享，如 jm 123456 / jm 123 456 / jm 123 p456", _cmd_download, kind="prefix")
 
