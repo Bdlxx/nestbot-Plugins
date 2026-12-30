@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.2.0"
+__plugin_version__ = "1.3.0"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
@@ -124,10 +124,9 @@ __config_schema__ = {
     "web_search_enabled": {
         "type": "bool", "label": "联网搜索", "group": "联网搜索",
         "path": "web_search_enabled",
-        "help": "开启后 AI 在需要时自动联网搜索再作答。优先走 DeepSeek 官方服务端搜索"
-                "（模型运营商=DeepSeek 时）；Gemini 原生协议走官方 google_search grounding"
-                "（不支持时降级普通对话）；其他模型或官方不支持时回落到本地 SearXNG 搜索。"
-                "是否搜索由模型自己判断，普通闲聊不会触发。",
+        "help": "开启后 AI 在需要时自动联网搜索再作答，统一走自建 SearXNG 搜索服务，"
+                "不使用模型厂商的服务端联网工具。OpenAI 兼容模型由模型发起 web_search 工具调用，"
+                "Gemini 原生及不支持工具的模型由本地预取检索后注入上下文。普通闲聊不会触发。",
         "default": False,
     },
     "web_search_base_url": {
@@ -141,8 +140,20 @@ __config_schema__ = {
         "type": "number", "label": "本地搜索最大轮数", "group": "联网搜索",
         "path": "web_search_max_rounds", "min": 1, "max": 8, "step": 1, "unit": "轮",
         "help": "本地 function 工具循环的最大轮数（防止模型反复搜索烧 token）。"
-                "DeepSeek 官方服务端搜索不受此限制。",
+                "仅影响 OpenAI 兼容模型的工具循环；预取模式不受此限制。",
         "default": 3,
+    },
+    "web_search_cache_sec": {
+        "type": "number", "label": "搜索结果缓存（秒）", "group": "联网搜索", "advanced": True,
+        "path": "web_search_cache_sec", "min": 0, "max": 3600, "step": 30, "unit": "秒",
+        "help": "自建搜索服务对同一查询词的内存缓存时长；0=不缓存。失败结果不缓存。",
+        "default": 300,
+    },
+    "web_search_max_results": {
+        "type": "number", "label": "搜索结果条数上限", "group": "联网搜索", "advanced": True,
+        "path": "web_search_max_results", "min": 1, "max": 30, "step": 1, "unit": "条",
+        "help": "单次搜索回填给模型的结果条数上限（自动按 URL/标题去重、摘要截断）。",
+        "default": 12,
     },
     # ---------------- 参数 ----------------
     "reply_probability": {
@@ -1963,10 +1974,12 @@ CONFIG = {
     "max_tokens": 500,
     "api_timeout": 90,
 
-    # 联网搜索（function 工具 + 官方服务端工具回落）
+    # 联网搜索（统一自建 SearXNG 服务；不使用模型厂商服务端搜索工具）
     "web_search_enabled": False,           # 总开关；开启后模型在需要时自动搜索
     "web_search_base_url": "http://127.0.0.1:8888/search",   # 本地 SearXNG JSON API
-    "web_search_max_rounds": 3,            # 本地 function 循环上限（官方服务端搜索不限）
+    "web_search_max_rounds": 3,            # function 工具循环上限
+    "web_search_cache_sec": 300,           # 同一查询词内存缓存秒数（0=不缓存）
+    "web_search_max_results": 12,          # 单次回填给模型的结果条数上限
 
     "health_check_interval": 1800,
 
@@ -3437,11 +3450,10 @@ def _thinking_payload(mc, proto):
                                  "high": "high", "max": "max"}[lvl]}
 
 
-# ============ 联网搜索（本地 function 工具 + DeepSeek 官方服务端工具回落）============
-# 官方路径：DeepSeek 官方 API（provider=deepseek，如 api.deepseek.com）支持服务端联网工具
-#   deepseek_web_search —— 声明到 tools 后搜索在服务端完成，客户端无需执行任何工具，
-#   最终文本仍在 choices[0].message.content，引用在 message.annotations。
-# 本地路径：其余模型走标准 function 工具循环，底层调本机 SearXNG 的 JSON API。
+# ============ 自建联网搜索服务（SearXNG；不使用任何模型厂商服务端搜索工具）============
+# 统一由 SearchService 调本机 SearXNG JSON API（缓存 / 去重 / 摘要截断 / 格式化）：
+#   - OpenAI 兼容模型：经 ToolRegistry 的 web_search function 工具调用自建服务；
+#   - Gemini 原生 / 不支持工具的模型：本地预取检索后注入上下文再普通调用。
 _WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
@@ -3462,56 +3474,108 @@ _WEB_SEARCH_TOOL = {
         },
     },
 }
-_DEEPSEEK_SERVER_TOOLS = [
-    {"type": "deepseek_web_search", "name": "deepseek_web_search"},
-]
+_SEARCH_CACHE = {}
+_SEARCH_CACHE_LOCK = threading.Lock()
+_SEARCH_CACHE_MAX = 200
 
 
-def _is_deepseek_official(mc):
-    """模型是否走 DeepSeek 官方直连（provider=deepseek）——只有官方支持服务端联网工具"""
-    return (mc or {}).get("provider") == "deepseek"
+class SearchService:
+    """自建搜索服务：封装 SearXNG JSON API，提供缓存、去重、截断与提示词格式化。"""
+
+    TIMEOUT = 15
+    SNIPPET_MAX = 300
+
+    @property
+    def base_url(self):
+        return (CONFIG.get("web_search_base_url") or "").strip() or "http://127.0.0.1:8888/search"
+
+    @property
+    def cache_sec(self):
+        try:
+            return max(0, int(CONFIG.get("web_search_cache_sec", 300) or 0))
+        except (TypeError, ValueError):
+            return 300
+
+    @property
+    def max_results(self):
+        try:
+            return max(1, int(CONFIG.get("web_search_max_results", 12) or 12))
+        except (TypeError, ValueError):
+            return 12
+
+    def _single(self, q):
+        key = (self.base_url, q)
+        ttl = self.cache_sec
+        if ttl > 0:
+            with _SEARCH_CACHE_LOCK:
+                hit = _SEARCH_CACHE.get(key)
+                if hit and time.time() - hit[0] < ttl:
+                    return list(hit[1])
+        try:
+            r = requests.get(self.base_url, params={"q": q, "format": "json"},
+                             timeout=self.TIMEOUT)
+            if r.status_code != 200:
+                return []
+            results = (r.json() or {}).get("results") or []
+        except Exception as e:
+            print(f"[AI对话] 自建搜索 {q!r} 失败: {e}")
+            return []
+        items = []
+        for it in results:
+            if not isinstance(it, dict):
+                continue
+            title = str(it.get("title") or "").strip()
+            url = str(it.get("url") or "").strip()
+            content = str(it.get("content") or "").strip()[:self.SNIPPET_MAX]
+            if not title and not url:
+                continue
+            items.append({"title": title or "(无标题)", "url": url, "content": content})
+        if items and ttl > 0:
+            with _SEARCH_CACHE_LOCK:
+                if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+                    _SEARCH_CACHE.clear()
+                _SEARCH_CACHE[key] = (time.time(), list(items))
+        return items
+
+    def search(self, queries):
+        """完整查询 → 去重后的 [{title,url,content}]，最多 max_results 条。"""
+        if isinstance(queries, str):
+            queries = [queries]
+        qs = [str(q).strip()[:100] for q in (queries or []) if str(q).strip()][:3]
+        out, seen = [], set()
+        for q in qs:
+            for it in self._single(q):
+                key = (it["url"] or it["title"])[:120]
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(it)
+                if len(out) >= self.max_results:
+                    return out
+        return out
+
+    @staticmethod
+    def format(items):
+        """结果列表 → 给模型看的提示词文本块。"""
+        if not items:
+            return "[搜索失败] 未获取到任何结果"
+        lines = []
+        for i, it in enumerate(items, 1):
+            line = f"{i}. {it.get('title') or '(无标题)'}"
+            if it.get("url"):
+                line += f"\n{it['url']}"
+            if it.get("content"):
+                line += f"\n{it['content']}"
+            lines.append(line)
+        return "以下是自建搜索服务（SearXNG）的最新结果（供参考，请据此作答）：\n" + "\n\n".join(lines)
+
+
+_SEARCH_SERVICE = SearchService()
 
 
 def _searxng_search(queries):
-    """本地联网搜索：调本机 SearXNG JSON API，返回格式化的结果文本。"""
-    base = (CONFIG.get("web_search_base_url") or "").strip() or "http://127.0.0.1:8888/search"
-    if isinstance(queries, str):
-        queries = [queries]
-    queries = [str(q).strip() for q in (queries or []) if str(q).strip()][:3]
-    if not queries:
-        return "[搜索失败] 未提供查询词"
-    all_items, seen = [], set()
-    for q in queries:
-        try:
-            r = requests.get(base, params={"q": q, "format": "json"}, timeout=15)
-            if r.status_code != 200:
-                continue
-            results = (r.json() or {}).get("results") or []
-        except Exception as e:
-            print(f"[AI对话] 本地搜索 {q!r} 失败: {e}")
-            continue
-        for it in results:
-            title = (it.get("title") or "").strip()
-            url = (it.get("url") or "").strip()
-            content = (it.get("content") or "").strip()
-            if not title and not url:
-                continue
-            key = (url or title)[:120]
-            if key in seen:
-                continue
-            seen.add(key)
-            line = title or "(无标题)"
-            if url:
-                line += f"\n{url}"
-            if content:
-                line += f"\n{content}"
-            all_items.append(line)
-        if len(all_items) >= 10:
-            break
-    if not all_items:
-        return "[搜索失败] 未获取到任何结果"
-    body = "\n\n".join(f"{i + 1}. {b}" for i, b in enumerate(all_items[:12]))
-    return "以下是最新搜索结果（供参考，请据此作答）：\n" + body
+    """兼容入口：调自建搜索服务并返回格式化文本。"""
+    return _SEARCH_SERVICE.format(_SEARCH_SERVICE.search(queries))
 
 
 class ToolRegistry:
@@ -3638,52 +3702,59 @@ def _plain_reply(mc, api_key, messages, attempt, proto,
         return None, f"{attempt} 响应解析失败: {e}"
 
 
-def _gemini_search_reply(mc, api_key, messages, attempt,
-                         temperature=None, max_tokens=None, timeout=None):
-    """Gemini 原生联网：google_search grounding（S2-1，无需本地 SearXNG）。
-    400/404 不支持 grounding 时记可见日志并降级为普通对话。"""
-    try:
-        _gb = _openai_messages_to_gemini(messages)
-        _gb["generationConfig"] = {
-            "temperature": CONFIG.get("temperature", 0.8) if temperature is None else temperature,
-            "maxOutputTokens": CONFIG.get("max_tokens", 500) if max_tokens is None else max_tokens,
-        }
-        _think = _thinking_payload(mc, "gemini")
-        if _think:
-            _gb["generationConfig"]["thinkingConfig"] = _think
-        else:
-            _tb = mc.get("thinking_budget")
-            if _tb not in (None, ""):
-                try:
-                    _gb["generationConfig"]["thinkingConfig"] = {"thinkingBudget": int(_tb)}
-                except (TypeError, ValueError):
-                    pass
-        _gb["tools"] = [{"google_search": {}}]
-        resp = requests.post(_gemini_endpoint(mc),
-                             headers={"Content-Type": "application/json",
-                                      "x-goog-api-key": api_key},
-                             json=_gb, **_call_opts(None, None, timeout))
-    except Exception as e:
-        return None, f"{attempt} 调用失败: {e}"
-    if resp.status_code == 200:
-        try:
-            _chunks = ((resp.json().get("candidates") or [{}])[0]
-                       .get("groundingMetadata") or {}).get("groundingChunks") or []
-            _web_n = sum(1 for c in _chunks
-                         if isinstance(c, dict) and (c.get("web") or {}).get("uri"))
-            if _web_n:
-                print(f"[AI对话] {attempt} Gemini 原生联网检索命中 {_web_n} 个来源")
-        except Exception:
-            pass
-        _text, _gerr = _gemini_parse(resp)
-        if _text is None:
-            return None, f"{attempt} 官方 Gemini 不可用: {_gerr}"
-        return _text, None
-    if resp.status_code in (400, 404):
-        print(f"[AI对话] {attempt} 不支持 Gemini 原生联网工具（{resp.status_code}），降级为普通对话")
-        return _plain_reply(mc, api_key, messages, attempt, "gemini",
-                            **_call_opts(temperature, max_tokens, timeout))
-    return None, f"{attempt} API 错误: {resp.status_code}"
+_SEARCH_CUE_RE = re.compile(
+    r"(今天|今日|现在|最新|最近|今年|明年|昨天|明天|几号|几点|天气|气温|价格|多少钱|"
+    r"新闻|热搜|发布|上线|比赛|比分|汇率|股价|股票|赛程|20\d\d年|latest|news|weather|price)",
+    re.I)
+
+
+def _needs_web_search(text):
+    """预取模式的轻量触发判断（时新/事实类提问或问句才查自建搜索）。"""
+    t = str(text or "").strip()
+    if len(t) < 3:
+        return False
+    return bool(_SEARCH_CUE_RE.search(t)) or t.endswith(("?", "？"))
+
+
+def _guess_search_queries(text):
+    """从用户最后一条消息提取 1~3 个自建搜索查询词。"""
+    t = re.sub(r"\[@\d+\]|@[^\s]+", " ", str(text or ""))
+    t = re.sub(r"^[/／]?\s*", "", t)
+    t = re.sub(r"\s+", " ", t).strip(" ，。,.!！?？、;；:：")
+    if len(t) < 3:
+        return []
+    parts = [p.strip() for p in re.split(r"[？?；;]+", t) if len(p.strip()) >= 3]
+    out = []
+    for p in (parts or [t])[:3]:
+        q = p[:80].strip()
+        if q and q not in out:
+            out.append(q)
+    return out
+
+
+def _prefetch_search_reply(mc, api_key, messages, attempt,
+                           temperature=None, max_tokens=None, timeout=None):
+    """预取自建搜索结果注入消息后普通调用（Gemini 原生 / 不支持 function 工具时使用）。"""
+    last_user = ""
+    for m in reversed(messages or []):
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                last_user = c
+                break
+            if isinstance(c, list):
+                last_user = "".join(s.get("text") or ""
+                                    for s in c if isinstance(s, dict) and s.get("type") == "text")
+                break
+    if _needs_web_search(last_user):
+        queries = _guess_search_queries(last_user)
+        block = _SEARCH_SERVICE.format(_SEARCH_SERVICE.search(queries)) if queries else ""
+        if block and "[搜索失败]" not in block:
+            print(f"[AI对话] {attempt} 预取自建搜索：{queries}")
+            messages = list(messages) + [{"role": "system", "content": block}]
+    return _plain_reply(mc, api_key, messages, attempt,
+                        (mc.get("protocol") or "openai").strip().lower(),
+                        **_call_opts(temperature, max_tokens, timeout))
 
 
 def _tool_reply(mc, api_key, messages, attempt, tool_schemas=None,
@@ -3702,9 +3773,9 @@ def _tool_reply(mc, api_key, messages, attempt, tool_schemas=None,
         if resp.status_code != 200:
             # 端点不认识 tools（400）→ 退化：不带工具重发一次普通请求
             if resp.status_code == 400 and _round == 0:
-                print(f"[AI对话] {attempt} 不支持 function 工具（400），降级为普通对话")
-                return _plain_reply(mc, api_key, messages, attempt, "openai",
-                                    **opts)
+                print(f"[AI对话] {attempt} 不支持 function 工具（400），降级为预取自建搜索")
+                return _prefetch_search_reply(mc, api_key, messages, attempt,
+                                              **opts)
             return None, f"{attempt} API 错误: {resp.status_code}"
         try:
             msg = _openai_message(resp)
@@ -3735,37 +3806,12 @@ def _tool_reply(mc, api_key, messages, attempt, tool_schemas=None,
 
 def _search_reply(mc, api_key, messages, attempt,
                   temperature=None, max_tokens=None, timeout=None):
-    """带联网搜索的调用。返回 (text, error)；text 可能为空串。"""
+    """走自建 SearXNG 搜索服务的调用（不依赖任何厂商服务端搜索工具）。"""
     proto = (mc.get("protocol") or "openai").strip().lower()
-
-    # Gemini 原生：google_search grounding；不支持时降级普通对话（S2-1）
     if proto == "gemini":
-        return _gemini_search_reply(mc, api_key, messages, attempt,
-                                    temperature=temperature, max_tokens=max_tokens,
-                                    timeout=timeout)
-
-    # 官方 DeepSeek：优先服务端联网工具（无循环）；400「不支持」时回落到本地 function 工具
-    if _is_deepseek_official(mc):
-        try:
-            resp = _post_model(mc, api_key, messages, attempt, proto,
-                               extra={"tools": _DEEPSEEK_SERVER_TOOLS},
-                               **_call_opts(temperature, max_tokens, timeout))
-        except Exception as e:
-            return None, f"{attempt} 调用失败: {e}"
-        if resp.status_code == 200:
-            try:
-                content = (_openai_message(resp).get("content") or "").strip()
-                if content:
-                    return content, None
-                return None, f"{attempt} 官方搜索返回空回复"
-            except Exception as e:
-                return None, f"{attempt} 响应解析失败: {e}"
-        if resp.status_code == 400:
-            print(f"[AI对话] {attempt} 官方联网工具不可用（{resp.status_code}），回落本地搜索")
-        else:
-            return None, f"{attempt} API 错误: {resp.status_code}"
-        # 400 → 继续走本地 function 工具
-
+        return _prefetch_search_reply(mc, api_key, messages, attempt,
+                                      temperature=temperature, max_tokens=max_tokens,
+                                      timeout=timeout)
     return _tool_reply(mc, api_key, messages, attempt,
                        **_call_opts(temperature, max_tokens, timeout))
 

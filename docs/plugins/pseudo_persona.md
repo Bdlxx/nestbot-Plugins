@@ -9,7 +9,7 @@
 - **模型管理**：运营商预设 + 模型库（显示名/调用名称/协议/思考等级/识图）、当前模型、失败冷却（默认 120s）、上次成功模型粘性；群内「切换模型 <显示名>」仅主人
 - **对话上下文**：分群独立历史（`max_history` 默认 50）、`context_window`（默认 20；最近 N 条原文，更早压缩为摘要，最多 12 条×50 字）、清除历史
 - **长期记忆与好感度/代币**：`记住` / `忘记` / `我的记忆` + 关键词触发的 LLM 自动抽取（`memory_llm`，走统一 `_call_model` 回退链，不污染对话冷却/粘性）；每人上限 30 条，锁 + 原子写。回复里的 `[代币：QQ号，+N]` 标记由 `wordlib` 落盘好感度，正文会剥掉，降频/刷屏时不记
-- **联网搜索**：`web_search_enabled`（默认关）；DeepSeek 官方直连走服务端 `deepseek_web_search`（400 不支持回落本地），Gemini 原生走官方 `google_search` grounding（400/404 不支持时记日志降级普通对话），其余 OpenAI 兼容模型走 `ToolRegistry` 的本地 SearXNG function 工具循环（`web_search_max_rounds`=3）
+- **联网搜索**：`web_search_enabled`（默认关，统一走自建 SearXNG 搜索服务 `SearchService`，不使用任何模型厂商服务端联网工具）；OpenAI 兼容模型经 `ToolRegistry` 的 `web_search` function 工具循环（最多 `web_search_max_rounds`=3 轮），Gemini 原生或工具循环 400 降级走 `_prefetch_search_reply`（`_needs_web_search` 线索/问句判断 + `_guess_search_queries` 提取 1~3 查询词，预取结果注入消息后普通调用）；结果带内存缓存 `web_search_cache_sec`(300s，0=不缓存、失败不缓存)、按 URL/标题去重、最多 `web_search_max_results`(12 条)、摘要截断 300 字
 - **引用解析**：`_quoted_content(event, limit=200)` 还原被引用的正文与图片，失败不影响正常回复
 - **降频**：自适应滑动窗口（`free_n`=6 / `window_sec`=300 / `step`=0.03 / `recover`=0.02 / `recover_sec`=60 / `floor`=0.2 / `gap_base`=20 / `strip_peer_names`），权重自动回升
 - **语音 (TTS)** / **表情包**：可开关，支持自动收集表情、失败降级为文本
@@ -26,7 +26,7 @@
 
 ## 配置分组
 
-按 `__config_schema__` 首次出现顺序：**模型管理**（运营商预设/模型库/当前模型/失败冷却）→ **常用**（对话模式/插件总开关/指令白名单）→ **联网搜索** → **普通模式** → **降频** → **参数**（历史与上下文/队列与空闲回收/温度/超时/撤回/长期记忆等）→ **伪人模式**（随机接话/续接窗口/自定义人格）→ **人设** → **指令** → **回复模板** → **语音** → **表情包** → **其它**（只读说明）。标 `advanced` 的字段折叠在「高级选项」。
+按 `__config_schema__` 首次出现顺序：**模型管理**（运营商预设/模型库/当前模型/失败冷却）→ **常用**（对话模式/插件总开关/指令白名单）→ **联网搜索**（开关/自建 SearXNG 地址/最大轮数/缓存与结果条数上限，后两项 `advanced`）→ **普通模式** → **降频** → **参数**（历史与上下文/队列与空闲回收/温度/超时/撤回/长期记忆等）→ **伪人模式**（随机接话/续接窗口/自定义人格）→ **人设** → **指令** → **回复模板** → **语音** → **表情包** → **其它**（只读说明）。标 `advanced` 的字段折叠在「高级选项」。
 
 ## 数据文件（每账号 `data/`）
 
@@ -49,4 +49,4 @@
 - 对话请求发往「模型管理」里配置的调用地址（含上下文消息/图片，按当前模型的协议与思考参数）。模型库默认可为空；如配置了第三方中转域名，聊天内容会发送给该服务商。
 - 语音默认地址 `tts_doujin_url` 指向 `https://apii.xianyuw.cn/api/v1/doujin-ai-voice`；可在面板把该字段清空即关闭外部同人 TTS（`tts_backend=auto` 优先 edge、失败回退本地 piper，不经过同人 API）。`tts_doujin_key` 默认为空，请勿把密钥写进公开配置。
 - 旧 `glm`/`gemini` 槽位仅保留空壳用于首次迁移，默认中转地址已清空；模型库以「模型管理」中填写的 URL 为准；不需要中转时请把 URL 改为自己的接口或清空。
-- 联网搜索（web_search）会把查询词发给 DeepSeek 官方服务端搜索、Google Gemini 原生 grounding 或配置的 SearXNG 后端；默认关闭，未配置时不调用外部搜索。
+- 联网搜索（web_search）默认关闭；开启后查询词只发给自建 SearXNG 服务（`web_search_base_url`，默认 `http://127.0.0.1:8888/search`），不使用 DeepSeek / Gemini 等模型厂商的服务端联网工具。
