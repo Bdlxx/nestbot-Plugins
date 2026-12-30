@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.4.0"
+__plugin_version__ = "1.4.1"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
@@ -2663,11 +2663,26 @@ def clear_history(event=None, key=None):
         _mark_history_dirty()
     print("[AI对话] 历史已清除")
 
+def _self_ids(event=None):
+    """本账号在双接入下的全部自家 ID：NapCat QQ + 官方群内 QQ + 事件 self_id。"""
+    ids = set()
+    for v in ((event or {}).get("self_id"),
+              get_config("BOT_QQ", ""),
+              get_config("QQ_AUTOBIND_SELF_QQ", "")):
+        s = str(v or "").strip()
+        if s:
+            ids.add(s)
+    return ids
+
+
 def is_at_me(event):
-    bot_qq = str(event.get("self_id", get_config("BOT_QQ", "")))
+    """@ 命中本账号任意一个自家 ID 即算触发（双接入下官方号与 NapCat 号都认）。"""
+    own = _self_ids(event)
     for seg in event.get("message", []):
-        if seg.get("type") == "at":
-            if str(seg.get("data", {}).get("qq", "")) == bot_qq:
+        if isinstance(seg, dict) and seg.get("type") == "at":
+            data = seg.get("data") or {}
+            v = str(data.get("qq") or data.get("user_id") or data.get("id") or "").strip()
+            if v and v in own:
                 return True
     return False
 
