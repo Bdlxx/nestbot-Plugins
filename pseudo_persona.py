@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.5.0"
+__plugin_version__ = "1.6.0"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
@@ -618,6 +618,13 @@ __config_schema__ = {
         "help": "一次 AI 回复最多允许几个表情包（0=等同关闭）；超出的 token 直接丢弃",
         "default": 1,
     },
+    "sticker_recent_window_sec": {
+        "type": "number", "label": "表情近期去重窗口", "group": "表情包", "advanced": True,
+        "path": "sticker_recent_window_sec", "min": 0, "max": 86400, "step": 60, "unit": "秒",
+        "help": "同一会话内最近多少秒内发过的同一张表情不再重复选；0=不去重。"
+                "窗口内全用过时仍按轮转发下一张。",
+        "default": 1800,
+    },
     "sticker_cooldown_sec": {
         "type": "number", "label": "同会话表情冷却", "group": "表情包",
         "path": "sticker_cooldown_sec", "min": 0, "max": 600, "step": 5, "unit": "秒",
@@ -781,11 +788,57 @@ except Exception:
 # ============ 表情包（本地库 → [表情:标签]，daemon 无关，纯插件内） ============
 _STICKER_DIR = os.path.join(_pd_data_dir(), "stickers")
 _STICKER_INDEX = os.path.join(_STICKER_DIR, "stickers.json")   # 索引跟图放在一起，目录自成一体
+_STICKER_ROT_FILE = os.path.join(_STICKER_DIR, "sticker_rot.json")  # 轮转/近期记录（独立于索引，避免与自动入库互相覆盖）
 _STICKER_MAX_KB = 400          # 单张上限：base64 帧别太大（1.37 倍膨胀）
 _sticker_tags = {}             # 标签 -> [绝对路径]
 _sticker_mtime = 0
 _sticker_lock = threading.Lock()
-_sticker_state = {}            # 会话 -> {"last": 时间戳, "recent": [路径...]}
+_sticker_state = {}            # 会话 -> {"last": 时间戳, "rot": {标签: idx}, "recent": [[路径, 时间戳]]}
+_sticker_rot_loaded = [False]
+_STICKER_RECENT_MAX = 30
+
+
+def _load_sticker_rot():
+    """首次使用时载入持久化轮转/近期记录（重启后接着上次的下一张）。"""
+    global _sticker_state, _sticker_rot_loaded
+    if _sticker_rot_loaded[0]:
+        return _sticker_state
+    _sticker_rot_loaded[0] = True
+    try:
+        with open(_STICKER_ROT_FILE, "r", encoding="utf-8") as f:
+            sessions = (json.load(f) or {}).get("sessions") or {}
+        if isinstance(sessions, dict):
+            for k, v in sessions.items():
+                if isinstance(v, dict):
+                    _sticker_state[str(k)] = {
+                        "last": float(v.get("last") or 0),
+                        "rot": dict(v.get("rot") or {}),
+                        "recent": list(v.get("recent") or []),
+                    }
+    except Exception:
+        pass
+    return _sticker_state
+
+
+def _save_sticker_rot():
+    """原子写回轮转/近期记录；失败只打日志，不影响发送。"""
+    try:
+        now = time.time()
+        out = {}
+        for k, v in _sticker_state.items():
+            if not isinstance(v, dict):
+                continue
+            last = float(v.get("last") or 0)
+            if now - last > 7 * 86400:      # 7 天不活跃的会话不再持久化
+                continue
+            out[str(k)] = {
+                "last": last,
+                "rot": dict(v.get("rot") or {}),
+                "recent": list(v.get("recent") or []),
+            }
+        _atomic_write_json(_STICKER_ROT_FILE, {"version": 1, "sessions": out})
+    except Exception as e:
+        print(f"[AI对话] 表情轮转持久化失败: {e}")
 
 # ============ 语音（本地 TTS，piper）============
 _TTS_WORKER = os.path.join(os.path.dirname(__file__), "tts_worker.py")
@@ -798,7 +851,7 @@ except Exception:
 
 
 def _load_stickers(force=False):
-    """读 data/stickers.json（{"tags": {标签: [相对路径]}}）；按 mtime 热更新，失败则视为空库"""
+    """读 data/stickers/stickers.json（{"tags": {标签: [相对路径]}}）；按 mtime 热更新，失败则视为空库"""
     global _sticker_tags, _sticker_mtime
     try:
         mtime = os.path.getmtime(_STICKER_INDEX)
@@ -814,7 +867,7 @@ def _load_stickers(force=False):
         for tag, files in (raw.get("tags") or {}).items():
             good = []
             for rel in files or []:
-                p = os.path.join(_STICKER_DIR, rel)
+                p = os.path.normpath(os.path.join(_STICKER_DIR, rel))
                 try:
                     if os.path.isfile(p) and os.path.getsize(p) <= _STICKER_MAX_KB * 1024:
                         good.append(p)
@@ -831,32 +884,54 @@ def _load_stickers(force=False):
 
 
 def _sticker_pick(tag, session_key):
-    """按标签**轮转**取图：第 1 次第 1 张、第 2 次第 2 张……用满一轮再从头开始。
+    """按标签**持久化轮转**取图：首次随机起点，之后顺序推进并跳过近期发过的图。
 
-    （原来是从池子里 random.choice，用户反馈"每次都是同一张"；改成轮转后同一标签的
-      12 张会被依次用一遍，观感是"自动切换"。轮转计数按「会话 + 标签」各记各的，
-      所以不同群/不同标签互不干扰；冷却期跳过的那些**不推进**计数，下次仍从这张开始。）
+    轮转与近期记录写在 data/stickers/sticker_rot.json，重启后接着上次的下一张；
+    冷却期跳过的那些**不推进**计数，下次仍从这张开始。
     """
     files = (_load_stickers() or {}).get(tag) or []
     if not files:
         print(f"[AI对话] 表情标签不存在: {tag}")
         return None
+    _load_sticker_rot()
     with _sticker_lock:
-        st = _sticker_state.setdefault(session_key, {"last": 0.0, "rot": {}})
+        st = _sticker_state.setdefault(session_key, {"last": 0.0, "rot": {}, "recent": []})
+        now = time.time()
         cool = float(CONFIG.get("sticker_cooldown_sec", 30) or 0)
-        if cool > 0 and (time.time() - float(st.get("last") or 0)) < cool:
+        if cool > 0 and (now - float(st.get("last") or 0)) < cool:
             print(f"[AI对话] 表情冷却中，跳过: {tag}")
             return None
         rot = st.get("rot")
         if not isinstance(rot, dict):
             rot = st["rot"] = {}
+        recent = st.get("recent")
+        if not isinstance(recent, list):
+            recent = st["recent"] = []
+        win = max(0, int(CONFIG.get("sticker_recent_window_sec", 1800) or 0))
+        recent = [[str(e[0]), float(e[1])] for e in recent
+                  if isinstance(e, (list, tuple)) and len(e) >= 2
+                  and (win <= 0 or now - float(e[1]) <= win)]
+        st["recent"] = recent
+        recent_paths = {p for p, _ in recent}
         n = len(files)
-        idx = int(rot.get(tag, 0)) % n
-        pick = files[idx]
-        rot[tag] = (idx + 1) % n          # 下一张
-        st["last"] = time.time()
+        if tag in rot:
+            idx = int(rot[tag]) % n
+        else:
+            idx = random.randrange(n)     # 新会话 / 首次使用：随机起点，不总从第 1 张开始
+        pick, chosen = None, idx
+        for off in range(n):
+            cand = (idx + off) % n
+            if files[cand] not in recent_paths:
+                pick, chosen = files[cand], cand
+                break
+        if pick is None:
+            pick, chosen = files[idx], idx   # 窗口内全用过：仍发轮转到的那张
+        rot[tag] = (chosen + 1) % n          # 从选中的下一张继续
+        st["last"] = now
+        st["recent"] = (recent + [[pick, now]])[-_STICKER_RECENT_MAX:]
         st["rot"] = rot
-        print(f"[AI对话] 表情轮转: {tag} 第 {idx + 1}/{n} 张 → {pick}")
+        _save_sticker_rot()
+        print(f"[AI对话] 表情轮转: {tag} 第 {chosen + 1}/{n} 张 → {pick}")
     return pick
 
 
@@ -1991,6 +2066,7 @@ CONFIG = {
     "sticker_enabled": True,
     "sticker_max_per_reply": 1,
     "sticker_cooldown_sec": 30,
+    "sticker_recent_window_sec": 1800,
     # 表情包自动入库（AI 看过的图 → 模型判定/打标 → 压缩进库；默认关）
     "sticker_autocollect": False,
     "sticker_autocollect_max_per_msg": 2,

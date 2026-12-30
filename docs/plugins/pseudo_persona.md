@@ -14,7 +14,8 @@
 - **被回复判定**：`_is_reply_to_me` / `is_at_me` 统一用 `_self_ids(event)`（事件 `self_id` + `BOT_QQ` + `QQ_AUTOBIND_SELF_QQ` 官方群内 QQ），后台 `_reply_is_from_bot` 按自家 ID 集合核验；`handle()` 非触发消息的历史记录门改用精确版 `_is_reply_to_me`，避免别人互相回复污染上下文（宽松版 `is_reply_to_me` 按 `PLUGINS.md §8.1` 有意保留）
 - **降频**：自适应滑动窗口（`free_n`=6 / `window_sec`=300 / `step`=0.03 / `recover`=0.02 / `recover_sec`=60 / `floor`=0.2 / `gap_base`=20 / `strip_peer_names`），权重自动回升；`_last_reply` 记录最近 3 位被回复者 `[(uid, ts), ...]`，`_is_followup` 按人判断，`_reply_gap_required` 按 `_last_reply_of(event, user_id)` 比较，不再跨人误伤；主人不再恒 1.0，改为下限 `max(floor, 0.5)` 仍受降频约束
 - **随机接话细节**：`_bump_acc` 带 `_acc_ts` 1 小时 TTL（超时归零重新累积），命中记 `_acc_refund`；因降频/gap 跳过时 `_refund_acc` 退还累积值，不必从 0 重攒
-- **语音 (TTS)** / **表情包**：可开关，支持自动收集表情、失败降级为文本
+- **语音 (TTS)**：可开关，支持 edge/piper/同人语音，失败/超长降级为文本
+- **表情包**：可开关，支持自动收集表情；按标签**持久化轮转**取图（首次随机起点、之后顺序推进，重启后接着上次下一张）；`sticker_recent_window_sec`(默认 1800s，0=不去重) 内同会话发过的同图跳过，窗口内全用过则仍发轮转到的那张；冷却期跳过不推进计数
 - **会话队列与可靠性**：每会话有界队列（`session_queue_max`=8，满丢最旧）+ 空闲回收（`session_idle_sec`=300）；历史去抖后台写盘；`_prune_runtime_state` 每 60s 清理 `_acc` / `_last_reply` / `_weights` / `_recent_triggers` 过期会话；`clear_history` 同步 `_reset_session_runtime` 归零累积/续接/降频并丢弃该会话排队旧触发；`_on_unload` 重载清理钩子与 atexit 守卫，避免重载后旧回调回写旧历史
 
 ## 指令（默认词可在「指令」组改，均无空格）
@@ -28,7 +29,7 @@
 
 ## 配置分组
 
-按 `__config_schema__` 首次出现顺序：**模型管理**（运营商预设/模型库/当前模型/失败冷却）→ **常用**（对话模式/插件总开关/指令白名单）→ **联网搜索**（自建 SearXNG 地址/最大轮数/缓存与结果条数上限，后两项 `advanced`）→ **普通模式**（联网搜索开关/回复概率/唤醒词等）→ **降频** → **参数**（历史与上下文/队列与空闲回收/温度/超时/撤回/长期记忆等）→ **伪人模式**（随机接话/续接窗口/自定义人格）→ **人设** → **指令** → **回复模板** → **语音** → **表情包** → **其它**（只读说明）。标 `advanced` 的字段折叠在「高级选项」。
+按 `__config_schema__` 首次出现顺序：**模型管理**（运营商预设/模型库/当前模型/失败冷却）→ **常用**（对话模式/插件总开关/指令白名单）→ **联网搜索**（自建 SearXNG 地址/最大轮数/缓存与结果条数上限，后两项 `advanced`）→ **普通模式**（联网搜索开关/回复概率/唤醒词等）→ **降频** → **参数**（历史与上下文/队列与空闲回收/温度/超时/撤回/长期记忆等）→ **伪人模式**（随机接话/续接窗口/自定义人格）→ **人设** → **指令** → **回复模板** → **语音** → **表情包**（含 `advanced` `sticker_recent_window_sec` 等）→ **其它**（只读说明）。标 `advanced` 的字段折叠在「高级选项」。
 
 ## 数据文件（每账号 `data/`）
 
@@ -36,7 +37,7 @@
 - `ai_history.json` — 分群对话历史（全会话一份，去抖后台写盘）
 - `long_term_memory.json` — 长期记忆（每人上限 30 条）
 - `user_data.json` — 昵称/用户数据（wordlib 写，AI 只读）
-- `stickers/` — 表情包（`stickers.json` 索引与 `<标签>/` 同目录）
+- `stickers/` — 表情包（`stickers.json` 索引与 `<标签>/` 同目录、`sticker_rot.json` 轮转/近期记录，与索引分离防自动入库覆盖）
 - `tts_cache/` — TTS 临时音频缓存
 
 ## 注意
@@ -46,6 +47,7 @@
 - `default_persona` schema 默认留空 = 使用代码内置人设。
 - 提示词分层：`_builtin_default` 为中性人设（不写「温柔可爱/语气词/撒娇卖萌」，说话分寸以 `[系统补充指令]` 为准）；`_SUPPLEMENT_PSEUDO` 要求按实情说、不编造出处、不暴露 AI；`build_system_prompt` 仅在补充指令不含 `|#|#|` 时追加 `[消息分段规则]`（其他语法样例保留不动）。
 - 按群模式一致性：`_chat_mode_for` 对已关 AI 开关的群不再让 `group_chat_modes=pseudo` 生效；`关闭AI对话` 同步把该群 `group_chat_modes` 置 `normal`；启动日志按「生效 N 个 / 开关未开不生效 N 个」打印按群伪人，全局非伪人且有按群伪人生效时不再误导告警。
+- 表情轮转状态写入 `data/stickers/sticker_rot.json`（原子写、失败只打日志；7 天不活跃会话不再持久化），与 `stickers.json` 分离避免与自动入库互相覆盖；索引路径用 `os.path.normpath` 统一跨平台分隔符。
 - 可能触发外部 API；请确认密钥配置正确。
 
 ## 外部服务与数据流（P2-19）
