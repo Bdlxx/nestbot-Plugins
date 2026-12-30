@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.3.0"
+__plugin_version__ = "1.4.0"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
@@ -122,12 +122,12 @@ __config_schema__ = {
     },
     # ---------------- 联网搜索 ----------------
     "web_search_enabled": {
-        "type": "bool", "label": "联网搜索", "group": "联网搜索",
+        "type": "bool", "label": "联网搜索", "group": "普通模式",
         "path": "web_search_enabled",
         "help": "开启后 AI 在需要时自动联网搜索再作答，统一走自建 SearXNG 搜索服务，"
                 "不使用模型厂商的服务端联网工具。OpenAI 兼容模型由模型发起 web_search 工具调用，"
-                "Gemini 原生及不支持工具的模型由本地预取检索后注入上下文。普通闲聊不会触发。",
-        "default": False,
+                "Gemini 原生及不支持工具的模型由本地预取检索后注入上下文。默认开启，普通闲聊不会触发。",
+        "default": True,
     },
     "web_search_base_url": {
         "type": "text", "label": "本地搜索地址（SearXNG）", "group": "联网搜索",
@@ -1975,7 +1975,7 @@ CONFIG = {
     "api_timeout": 90,
 
     # 联网搜索（统一自建 SearXNG 服务；不使用模型厂商服务端搜索工具）
-    "web_search_enabled": False,           # 总开关；开启后模型在需要时自动搜索
+    "web_search_enabled": True,            # 总开关；默认开启，走自建 SearXNG 搜索服务
     "web_search_base_url": "http://127.0.0.1:8888/search",   # 本地 SearXNG JSON API
     "web_search_max_rounds": 3,            # function 工具循环上限
     "web_search_cache_sec": 300,           # 同一查询词内存缓存秒数（0=不缓存）
