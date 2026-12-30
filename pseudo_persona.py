@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.1.0"
+__plugin_version__ = "1.2.0"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
@@ -125,7 +125,8 @@ __config_schema__ = {
         "type": "bool", "label": "联网搜索", "group": "联网搜索",
         "path": "web_search_enabled",
         "help": "开启后 AI 在需要时自动联网搜索再作答。优先走 DeepSeek 官方服务端搜索"
-                "（模型运营商=DeepSeek 时）；其他模型或官方不支持时回落到本地 SearXNG 搜索。"
+                "（模型运营商=DeepSeek 时）；Gemini 原生协议走官方 google_search grounding"
+                "（不支持时降级普通对话）；其他模型或官方不支持时回落到本地 SearXNG 搜索。"
                 "是否搜索由模型自己判断，普通闲聊不会触发。",
         "default": False,
     },
@@ -1750,55 +1751,32 @@ def forget_user_memories(user_id, keyword=""):
 
 
 _MEMORY_LLM_AT = {}
+_MEMORY_LLM_LOCK = threading.Lock()
+_MEMORY_LLM_MAX_TARGETS = 3
 
 
 def _memory_llm_call(system: str, user: str) -> str:
-    """用当前模型做一次短文本调用（记忆整理专用）。"""
-    mc = _current_model()
-    if not mc:
-        return ""
-    key = str(mc.get("key") or "").strip()
-    if not key:
-        return ""
-    proto = str(mc.get("protocol") or "openai").lower()
+    """短文本调用（记忆整理专用）：走统一模型回退链，不污染对话冷却/粘性状态。"""
     timeout = float(CONFIG.get("memory_llm_timeout", 20) or 20)
-    try:
-        if proto == "gemini":
-            body = {"contents": [{"role": "user", "parts": [{"text": user}]}],
-                    "systemInstruction": {"parts": [{"text": system}]},
-                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 300}}
-            r = requests.post(_gemini_endpoint(mc),
-                              headers={"Content-Type": "application/json",
-                                       "x-goog-api-key": key},
-                              json=body, timeout=timeout)
-            if r.status_code != 200:
-                return ""
-            text, _err = _gemini_parse(r)
-            return text or ""
-        body = {"model": mc["model"],
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}],
-                "temperature": 0.1, "max_tokens": 300}
-        r = requests.post(mc["url"],
-                          headers={"Content-Type": "application/json",
-                                   "Authorization": f"Bearer {key}"},
-                          json=body, timeout=timeout)
-        if r.status_code != 200:
-            return ""
-        return r.json()["choices"][0]["message"]["content"]
-    except Exception:
-        return ""
+    text, _err = _call_model(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": user}],
+        temperature=0.1, max_tokens=300, timeout=timeout,
+        record_health=False, max_targets=_MEMORY_LLM_MAX_TARGETS,
+    )
+    return text or ""
 
 
 def _memory_llm_extract(user_id, content, scope="global"):
     """让模型判断并整理值得长期记住的事实（后台线程调用）。"""
-    now = time.time()
-    key = f"{user_id}|{scope}"
-    if now - _MEMORY_LLM_AT.get(key, 0) < 60:
-        return
-    _MEMORY_LLM_AT[key] = now
-    if len(_MEMORY_LLM_AT) > 500:
-        _MEMORY_LLM_AT.clear()
+    with _MEMORY_LLM_LOCK:
+        now = time.time()
+        key = f"{user_id}|{scope}"
+        if now - _MEMORY_LLM_AT.get(key, 0) < 60:
+            return
+        _MEMORY_LLM_AT[key] = now
+        if len(_MEMORY_LLM_AT) > 500:
+            _MEMORY_LLM_AT.clear()
     system = (
         "你是 QQ 群聊机器人的记忆整理器。判断用户这句话是否包含值得长期记住的、"
         "关于用户本人的稳定信息（身份、称呼、偏好、关系、经历、习惯、所在地等）。"
@@ -3536,14 +3514,47 @@ def _searxng_search(queries):
     return "以下是最新搜索结果（供参考，请据此作答）：\n" + body
 
 
-def _post_model(mc, api_key, messages, attempt, proto, extra=None):
+class ToolRegistry:
+    """function 工具注册表：新增工具只需 register(name, schema, handler)。"""
+
+    def __init__(self):
+        self._tools = {}
+
+    def register(self, name, schema, handler):
+        self._tools[name] = (schema, handler)
+
+    def schemas(self):
+        return [s for s, _ in self._tools.values()]
+
+    def call(self, name, args):
+        entry = self._tools.get(name)
+        if not entry:
+            return f"[未知工具] {name}"
+        try:
+            return entry[1](args)
+        except Exception as e:
+            print(f"[AI对话] 工具 {name} 执行失败: {e}")
+            return f"[工具失败] {name}: {e}"
+
+
+_TOOLS = ToolRegistry()
+_TOOLS.register("web_search", _WEB_SEARCH_TOOL,
+                lambda args: _searxng_search((args or {}).get("queries")
+                                             if isinstance(args, dict) else None))
+
+
+def _post_model(mc, api_key, messages, attempt, proto, extra=None,
+                temperature=None, max_tokens=None, timeout=None):
     """单次模型 HTTP 请求（含瞬时故障重试一次）。extra 追加到 OpenAI 请求体。
     返回 requests.Response；彻底失败时抛异常。"""
     _TRANSIENT = (429, 500, 502, 503, 504)
     _RETRY_DELAY = 1.2
-    _timeout = (CONFIG.get("api_timeout", 90)
-                if attempt == _primary_model_name()
-                else min(CONFIG.get("api_timeout", 90), 30))
+    _timeout = (timeout if timeout is not None else
+                (CONFIG.get("api_timeout", 90)
+                 if attempt == _primary_model_name()
+                 else min(CONFIG.get("api_timeout", 90), 30)))
+    _temp = CONFIG.get("temperature", 0.8) if temperature is None else temperature
+    _max_tok = CONFIG.get("max_tokens", 500) if max_tokens is None else max_tokens
     resp = None
     for _try in range(2):
         _start = time.time()
@@ -3551,8 +3562,8 @@ def _post_model(mc, api_key, messages, attempt, proto, extra=None):
             if proto == "gemini":
                 _gb = _openai_messages_to_gemini(messages)
                 _gb["generationConfig"] = {
-                    "temperature": CONFIG.get("temperature", 0.8),
-                    "maxOutputTokens": CONFIG.get("max_tokens", 500),
+                    "temperature": _temp,
+                    "maxOutputTokens": _max_tok,
                 }
                 _think = _thinking_payload(mc, "gemini")
                 if _think:
@@ -3570,8 +3581,8 @@ def _post_model(mc, api_key, messages, attempt, proto, extra=None):
                     json=_gb, timeout=_timeout)
             else:
                 _ob = {"model": mc["model"], "messages": messages,
-                       "temperature": CONFIG.get("temperature", 0.8),
-                       "max_tokens": CONFIG.get("max_tokens", 500)}
+                       "temperature": _temp,
+                       "max_tokens": _max_tok}
                 _think = _thinking_payload(mc, "openai")
                 if _think:
                     _ob.update(_think)
@@ -3606,10 +3617,12 @@ def _openai_message(resp):
     return resp.json()["choices"][0]["message"]
 
 
-def _plain_reply(mc, api_key, messages, attempt, proto):
+def _plain_reply(mc, api_key, messages, attempt, proto,
+                 temperature=None, max_tokens=None, timeout=None):
     """不带工具的单次调用（原行为）。返回 (text, error)；text 可能为空串。"""
     try:
-        resp = _post_model(mc, api_key, messages, attempt, proto)
+        resp = _post_model(mc, api_key, messages, attempt, proto,
+                           temperature=temperature, max_tokens=max_tokens, timeout=timeout)
     except Exception as e:
         return None, f"{attempt} 调用失败: {e}"
     if resp.status_code != 200:
@@ -3625,48 +3638,73 @@ def _plain_reply(mc, api_key, messages, attempt, proto):
         return None, f"{attempt} 响应解析失败: {e}"
 
 
-def _search_reply(mc, api_key, messages, attempt):
-    """带联网搜索的调用。返回 (text, error)；text 可能为空串。"""
-    proto = (mc.get("protocol") or "openai").strip().lower()
-
-    # 官方 DeepSeek：优先服务端联网工具（无循环）；400「不支持」时回落到本地 function 工具
-    if _is_deepseek_official(mc):
-        try:
-            resp = _post_model(mc, api_key, messages, attempt, proto,
-                               extra={"tools": _DEEPSEEK_SERVER_TOOLS})
-        except Exception as e:
-            return None, f"{attempt} 调用失败: {e}"
-        if resp.status_code == 200:
-            try:
-                content = (_openai_message(resp).get("content") or "").strip()
-                if content:
-                    return content, None
-                return None, f"{attempt} 官方搜索返回空回复"
-            except Exception as e:
-                return None, f"{attempt} 响应解析失败: {e}"
-        if resp.status_code == 400:
-            print(f"[AI对话] {attempt} 官方联网工具不可用（{resp.status_code}），回落本地搜索")
+def _gemini_search_reply(mc, api_key, messages, attempt,
+                         temperature=None, max_tokens=None, timeout=None):
+    """Gemini 原生联网：google_search grounding（S2-1，无需本地 SearXNG）。
+    400/404 不支持 grounding 时记可见日志并降级为普通对话。"""
+    try:
+        _gb = _openai_messages_to_gemini(messages)
+        _gb["generationConfig"] = {
+            "temperature": CONFIG.get("temperature", 0.8) if temperature is None else temperature,
+            "maxOutputTokens": CONFIG.get("max_tokens", 500) if max_tokens is None else max_tokens,
+        }
+        _think = _thinking_payload(mc, "gemini")
+        if _think:
+            _gb["generationConfig"]["thinkingConfig"] = _think
         else:
-            return None, f"{attempt} API 错误: {resp.status_code}"
-        # 400 → 继续走本地 function 工具
+            _tb = mc.get("thinking_budget")
+            if _tb not in (None, ""):
+                try:
+                    _gb["generationConfig"]["thinkingConfig"] = {"thinkingBudget": int(_tb)}
+                except (TypeError, ValueError):
+                    pass
+        _gb["tools"] = [{"google_search": {}}]
+        resp = requests.post(_gemini_endpoint(mc),
+                             headers={"Content-Type": "application/json",
+                                      "x-goog-api-key": api_key},
+                             json=_gb, **_call_opts(None, None, timeout))
+    except Exception as e:
+        return None, f"{attempt} 调用失败: {e}"
+    if resp.status_code == 200:
+        try:
+            _chunks = ((resp.json().get("candidates") or [{}])[0]
+                       .get("groundingMetadata") or {}).get("groundingChunks") or []
+            _web_n = sum(1 for c in _chunks
+                         if isinstance(c, dict) and (c.get("web") or {}).get("uri"))
+            if _web_n:
+                print(f"[AI对话] {attempt} Gemini 原生联网检索命中 {_web_n} 个来源")
+        except Exception:
+            pass
+        _text, _gerr = _gemini_parse(resp)
+        if _text is None:
+            return None, f"{attempt} 官方 Gemini 不可用: {_gerr}"
+        return _text, None
+    if resp.status_code in (400, 404):
+        print(f"[AI对话] {attempt} 不支持 Gemini 原生联网工具（{resp.status_code}），降级为普通对话")
+        return _plain_reply(mc, api_key, messages, attempt, "gemini",
+                            **_call_opts(temperature, max_tokens, timeout))
+    return None, f"{attempt} API 错误: {resp.status_code}"
 
-    # 本地 function 工具循环（OpenAI 兼容协议；Gemini 原生暂不做）
-    if proto == "gemini":
-        return _plain_reply(mc, api_key, messages, attempt, proto)
 
+def _tool_reply(mc, api_key, messages, attempt, tool_schemas=None,
+                temperature=None, max_tokens=None, timeout=None):
+    """OpenAI function 工具循环（工具由 ToolRegistry 执行并回填）。"""
+    schemas = tool_schemas if tool_schemas is not None else _TOOLS.schemas()
+    opts = _call_opts(temperature, max_tokens, timeout)
     max_rounds = max(1, int(CONFIG.get("web_search_max_rounds", 3) or 3))
     loop_msgs = list(messages)
     for _round in range(max_rounds + 1):
         try:
-            resp = _post_model(mc, api_key, loop_msgs, attempt, proto,
-                               extra={"tools": [_WEB_SEARCH_TOOL]})
+            resp = _post_model(mc, api_key, loop_msgs, attempt, "openai",
+                               extra={"tools": schemas}, **opts)
         except Exception as e:
             return None, f"{attempt} 调用失败: {e}"
         if resp.status_code != 200:
             # 端点不认识 tools（400）→ 退化：不带工具重发一次普通请求
             if resp.status_code == 400 and _round == 0:
                 print(f"[AI对话] {attempt} 不支持 function 工具（400），降级为普通对话")
-                return _plain_reply(mc, api_key, messages, attempt, proto)
+                return _plain_reply(mc, api_key, messages, attempt, "openai",
+                                    **opts)
             return None, f"{attempt} API 错误: {resp.status_code}"
         try:
             msg = _openai_message(resp)
@@ -3687,15 +3725,114 @@ def _search_reply(mc, api_key, messages, attempt):
                 args = json.loads(args) if isinstance(args, str) else (args or {})
             except Exception:
                 args = {}
-            if name == "web_search":
-                result = _searxng_search(args.get("queries") if isinstance(args, dict) else None)
-            else:
-                result = f"[未知工具] {name}"
+            result = _TOOLS.call(name, args if isinstance(args, dict) else {})
             loop_msgs.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "",
                               "content": result})
-        print(f"[AI对话] {attempt} 本地搜索轮 {_round + 1}：执行 {len(tool_calls)} 个工具调用")
-    return None, f"{attempt} 达到最大搜索轮数（{max_rounds}）仍未结束"
+        print(f"[AI对话] {attempt} 工具轮 {_round + 1}：执行 {len(tool_calls)} 个工具调用")
+    return None, f"{attempt} 达到最大工具轮数（{max_rounds}）仍未结束"
+
+
+def _search_reply(mc, api_key, messages, attempt,
+                  temperature=None, max_tokens=None, timeout=None):
+    """带联网搜索的调用。返回 (text, error)；text 可能为空串。"""
+    proto = (mc.get("protocol") or "openai").strip().lower()
+
+    # Gemini 原生：google_search grounding；不支持时降级普通对话（S2-1）
+    if proto == "gemini":
+        return _gemini_search_reply(mc, api_key, messages, attempt,
+                                    temperature=temperature, max_tokens=max_tokens,
+                                    timeout=timeout)
+
+    # 官方 DeepSeek：优先服务端联网工具（无循环）；400「不支持」时回落到本地 function 工具
+    if _is_deepseek_official(mc):
+        try:
+            resp = _post_model(mc, api_key, messages, attempt, proto,
+                               extra={"tools": _DEEPSEEK_SERVER_TOOLS},
+                               **_call_opts(temperature, max_tokens, timeout))
+        except Exception as e:
+            return None, f"{attempt} 调用失败: {e}"
+        if resp.status_code == 200:
+            try:
+                content = (_openai_message(resp).get("content") or "").strip()
+                if content:
+                    return content, None
+                return None, f"{attempt} 官方搜索返回空回复"
+            except Exception as e:
+                return None, f"{attempt} 响应解析失败: {e}"
+        if resp.status_code == 400:
+            print(f"[AI对话] {attempt} 官方联网工具不可用（{resp.status_code}），回落本地搜索")
+        else:
+            return None, f"{attempt} API 错误: {resp.status_code}"
+        # 400 → 继续走本地 function 工具
+
+    return _tool_reply(mc, api_key, messages, attempt,
+                       **_call_opts(temperature, max_tokens, timeout))
+
+
+def _call_opts(temperature=None, max_tokens=None, timeout=None):
+    """只把显式传入的调用参数下沉到 _post_model（保持默认调用路径兼容）。"""
+    return {k: v for k, v in (("temperature", temperature),
+                              ("max_tokens", max_tokens),
+                              ("timeout", timeout)) if v is not None}
+
+
+def _call_model(messages, *, need_vision=False, web_search=False, tools=None,
+                temperature=None, max_tokens=None, timeout=None,
+                record_health=False, max_targets=None):
+    """统一模型调用口：按 _targets（上次成功→当前→其余，冷却靠后）依次尝试。
+
+    record_health=False 时不更新冷却与粘性（供记忆抽取等后台短调用复用，不污染对话状态）。
+    tools 可为 True（注册表全部工具）或 schema 列表；web_search=True 走联网搜索路径。
+    返回 (text, error)；全部失败返回 (None, last_error)。
+    """
+    targets = _targets(need_vision=need_vision)
+    if max_targets is not None:
+        targets = targets[:max(1, int(max_targets))]
+    tool_schemas = None
+    if tools is True:
+        tool_schemas = _TOOLS.schemas()
+    elif isinstance(tools, (list, tuple)):
+        tool_schemas = list(tools)
+    last_error = None
+    for attempt, mc in targets:
+        api_key = (mc.get("key") or "").strip()
+        if not api_key:
+            last_error = f"{attempt} 未配置 API Key"
+            continue
+        proto = (mc.get("protocol") or "openai").strip().lower()
+        try:
+            if web_search:
+                _text, _err = _search_reply(mc, api_key, messages, attempt,
+                                            temperature=temperature, max_tokens=max_tokens,
+                                            timeout=timeout)
+            elif tool_schemas:
+                _text, _err = _tool_reply(mc, api_key, messages, attempt,
+                                          tool_schemas=tool_schemas,
+                                          temperature=temperature, max_tokens=max_tokens,
+                                          timeout=timeout)
+            else:
+                _text, _err = _plain_reply(mc, api_key, messages, attempt, proto,
+                                           temperature=temperature, max_tokens=max_tokens,
+                                           timeout=timeout)
+            if _text is not None:
+                if record_health:
+                    _mark_model_ok(mc.get("id"))
+                    with _model_lock:
+                        if _active_model != mc.get("id"):
+                            _active_model = mc.get("id")
+                return _text, None
+            if record_health:
+                _mark_model_fail(mc.get("id"))
+            last_error = _err
+            if _err:
+                print(f"[AI对话] {_err}")
+        except Exception as e:
+            if record_health:
+                _mark_model_fail(mc.get("id"))
+            last_error = f"{attempt} 调用失败: {e}"
+            print(f"[AI对话] {attempt} 调用异常，试下一个: {e}")
+    return None, last_error
 
 
 def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, mentions=None,
@@ -4936,7 +5073,9 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
 
 
 def get_stats():
-    stats = {"model": CONFIG.get("current_model", "glm")}
+    _cur = _current_model()
+    stats = {"model": (_cur.get("name") if _cur else None)
+             or CONFIG.get("current_model") or "未配置"}
     with _history_lock:
         _items = [(k, list(v)) for k, v in message_history.items()]
     for key, history in _items:
