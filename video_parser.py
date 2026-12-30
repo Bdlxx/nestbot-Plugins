@@ -15,6 +15,9 @@ __plugin_name_en__ = "video_parser"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "多平台视频/图文解析去水印（B站/抖音/微博/小红书/快手/YouTube等16平台）"
 __plugin_author__ = "NestBot"
+__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
+__required_capabilities__ = []
+
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -134,13 +137,13 @@ __config_schema__ = {
         "type": "password", "label": "抖音 Cookie", "group": "凭证", "advanced": True,
         "path": "douyin_cookie",
         "help": "从浏览器复制的抖音 Cookie，用于去水印/高码率；失效后需重新复制",
-        "default": "_tea_utm_cache_1243=undefined; MONITOR_WEB_ID=6e6c0af9-d141-40bc-a265-627e1c7f4c06; dy_swidth=443; dy_sheight=959; SEARCH_RESULT_LIST_TYPE=%22single%22; x-web-secsdk-uid=4b514d37-c353-4ff4-8c10-9ae54c182a37; csrf_session_id=6e4779d201e1b35732dc8bdb6b94f316; home_can_add_dy_2_desktop=%220%22; hevc_supported=true; SEARCH_UN_LOGIN_PV_CURR_DAY=%7B%22date%22%3A1780091369803%2C%22count%22%3A1%7D; ttwid=1%7CdEqq7xTIJcyxDGUg8qLO0yGiDPbum6jC-e29Jv39Zns%7C1780091373%7Cd8dfcab00c615f510f0e3b6e13e99f205911dc48e407d96d9eea860d3fdfc994; s_v_web_id=verify_mprgfybx_Ha30hhFa_wklu_4ihC_BsOt_VqeHSEolZ9zn; fpk1=U2FsdGVkX1/RroyiZcpYPMF4sukIYlCS+4oe0pk2FGhyYP5E5BILUcHarhJg4sPHeWOj5drd0/6A+MobN0hKGw==; fpk2=3357fadb0316939352bbdd4d5360a97f; passport_csrf_token=1ac19982a54cfc36872659e8ec5dd8a6; passport_csrf_token_default=1ac19982a54cfc36872659e8ec5dd8a6; bd_ticket_guard_client_web_domain=2; sdk_source_info=7e276470716a68645a606960273f276364697660272927676c715a6d6069756077273f276364697660272927666d776a68605a607d71606b766c6a6b5a7666776c7571273f275e58272927666a6b766a69605a696c6061273f27636469766027292762696a6764695a7364776c6467696076273f275e582729277672715a646971273f2763646976602729277f6b5a666475273f2763646976602729276d6a6e5a6b6a716c273f27717770602729276c6b6f5a7f6367273f27636469766027292771273f27323d32313236343c35353d3234272927676c715a75776a716a666a69273f2763646976602778; bit_env=jkOVjd9fBCUAdUZy1I1xRwlCoMVCH3Yq9cRJujs02G7KYWMejGRWPI_dQs2jwaBvR0jPW9iPOxJwJTO0BJc__Fm4Zo6EqMGrPWGOQRlIabHCfbnotKGTOkpZj_aCkpUj6ZxLbo1Th0MzJIv8rc4reYftslKAXeqGKtVDiokOEYC_KRyvcOnE4sZeUK_TTpGCPuvYKD-x0d7LSaWXMK-VrqDtLuQlcAa5XHnYGYeSY4om4Xj4idxsF5CcaI2bUzwYOhzvtTxZyZW6Z1IXbTXlJs6KxSuirXsIRCjB796pJQ-qZZp9WfwueJi_qiPz1wtoKqRw8ERow8qcVniN576vnJkuMqw97LgyN02yX3suiycNGxp85S0C_5f6myodL8Hlxi-6qJIOVQ-mx0o2NTO2uHYqIwA146gIdHTfXQUfCyJDgKgMWNE9Py8Bj_xLXB3PMEDirWRhoyvk8h-b_4BRWLE4kJOzKtCa2t8KTeJfFt8KEjptEnPeQHK22UccOz8QJLWaQttSi6sEGR40WVY57ntp1aX49569KeqeBcmxz50%3D; gulu_source_res=eyJwX2luIjoiYzgyNzM1ZTBmODNmNjk2MTg5M2Y2OWE4ZjRjY2NhZmE4MWNmYTEwM2Y5MWJmMGRkMzExNjYwN2YzMzNmNDkyNSJ9; passport_auth_mix_state=pasx5noppq8qujr5aslgfh20cdtrt4pv; passport_mfa_token=CjYrwtz%2FGaOMACKEMh0tJc5mwRL1AGBd3mwHeXHXSHsbwHjJPK6HLA5SRe7otMORfFiuAGrw2akaSgo8AAAAAAAAAAAAAFB6oW6yM8DoRIfHPMKMAJqQQuNm8CddWw%2Bh7OxGWeexrMQN18gdIZNqBdXVT%2BeT9UiJEPvlkg4Y9rHRbCACIgEDFY6CmA%3D%3D; d_ticket=8637dc0cb7902e30efc4775e76371c4a658ff; passport_assist_user=CkAVmx5PthBWCvWTVGnkJJ7pN9SPrV4c7O_x_0p6AzZcTy9BCL7KO3MA7F80F2cDY4Wk3kvuAUL2Mcqd-0aa3BcnGkoKPAAAAAAAAAAAAABQeu2diHIwm2Nt-Azd3YwDixvq68Hvc9-IHjsmmmHJ-oFg-T4S4Sm2oOWs4XI4nDgdiRC05JIOGImv1lQgASIBA7jtmJo%3D; n_mh=4yT_8HEUerjt7IzGrg130I6zKNNwhjrWmCCqoovx1mA; passport_auth_status=6192b332dec5c8f50817f0379fef34fb%2C; passport_auth_status_ss=6192b332dec5c8f50817f0379fef34fb%2C; sid_guard=969fa5b32d4a71a44c0bc9fed76e8cdb%7C1780091492%7C5183999%7CTue%2C+28-Jul-2026+21%3A51%3A31+GMT; uid_tt=127e193bc55cfd0877b3add7ebe8f9a2; uid_tt_ss=127e193bc55cfd0877b3add7ebe8f9a2; sid_tt=969fa5b32d4a71a44c0bc9fed76e8cdb; sessionid=969fa5b32d4a71a44c0bc9fed76e8cdb; sessionid_ss=969fa5b32d4a71a44c0bc9fed76e8cdb; session_tlb_tag=sttt%7C5%7Clp-lsy1KcaRMC8n-126M2_________-2eujw1bAcvRARvO-B1ZrprHQgMQoSicZRF5jC_obgSLc%3D; is_staff_user=false; has_biz_token=false; sid_ucp_v1=1.0.0-KDA4YmJjN2RkMDMyOWQ0N2QyM2ExNmU2NDM0YTZjOTkxZjAwYWJiNzgKIAiovrC6zPRfEOSU6NAGGO8xIAwwg-ux-gU4AkDxB0gEGgJscSIgOTY5ZmE1YjMyZDRhNzFhNDRjMGJjOWZlZDc2ZThjZGI; ssid_ucp_v1=1.0.0-KDA4YmJjN2RkMDMyOWQ0N2QyM2ExNmU2NDM0YTZjOTkxZjAwYWJiNzgKIAiovrC6zPRfEOSU6NAGGO8xIAwwg-ux-gU4AkDxB0gEGgJscSIgOTY5ZmE1YjMyZDRhNzFhNDRjMGJjOWZlZDc2ZThjZGI; _bd_ticket_crypt_cookie=a0d837e99d7362a2b7b67c0844904254; __security_mc_1_s_sdk_sign_data_key_web_protect=c283c862-4cfe-947f; __security_mc_1_s_sdk_cert_key=9747310c-46c1-969b; __security_mc_1_s_sdk_crypt_sdk=2c340bf7-48e1-8825; __security_server_data_status=1; login_time=1780091491924; __ac_nonce=06a1a0a6400bcef3f83f5; __ac_signature=_02B4Z6wo00f01zXE6QQAAIDDMnWprUjMgXs19O2AAKd165; SelfTabRedDotControl=%5B%7B%22id%22%3A%227409907739046742027%22%2C%22u%22%3A434%2C%22c%22%3A0%7D%2C%7B%22id%22%3A%227542967602167941139%22%2C%22u%22%3A46%2C%22c%22%3A0%7D%2C%7B%22id%22%3A%227569901463195879466%22%2C%22u%22%3A106%2C%22c%22%3A0%7D%2C%7B%22id%22%3A%227565506634026321963%22%2C%22u%22%3A45%2C%22c%22%3A0%7D%5D; IsDouyinActive=true; FOLLOW_NUMBER_YELLOW_POINT_INFO=%22MS4wLjABAAAAvyUxUHwpxRSLOhvw_icuPiuFkStQ9dZXhQO3bL0X4Pg%2F1780156800000%2F0%2F1780091497339%2F0%22; bd_ticket_guard_client_data=eyJiZC10aWNrZXQtZ3VhcmQtdmVyc2lvbiI6MiwiYmQtdGlja2V0LWd1YXJkLWl0ZXJhdGlvbi12ZXJzaW9uIjoxLCJiZC10aWNrZXQtZ3VhcmQtcmVlLXB1YmxpYy1rZXkiOiJCRGFEZnhKOWp4NXVkUWpucW1tZXV0OU1FS0lYMitHQ2dFUjdzZUxBTjFOYnJnZGtIaG51aEJpWW9FOHNkUVVCaDhIN0VnUjNqYUJGYlJnMWRmZmliajg9IiwiYmQtdGlja2V0LWd1YXJkLXdlYi12ZXJzaW9uIjoyfQ%3D%3D; biz_trace_id=8e41b051; bd_ticket_guard_client_data_v2=eyJyZWVfcHVibGljX2tleSI6IkJEYURmeEo5ang1dWRRam5xbW1ldXQ5TUVLSVgyK0dDZ0VSN3NlTEFOMU5icmdka0hobnVoQmlZb0U4c2RRVUJoOEg3RWdSM2phQkZiUmcxZGZmaWJqOD0iLCJ0c19zaWduIjoidHMuMi45YzI1YzY5YTM0NDA5MjY2NTU0MmI2YzJmNTk4NDNiZDM1ZDJlYjRhN2UzODdlMDFjMzIzMjQyZmU5ZDAxZGU4YzRmYmU4N2QyMzE5Y2YwNTMxODYyNGNlZGExNDkxMWNhNDA2ZGVkYmViZWRkYjJlMzBmY2U4ZDRmYTAyNTc1ZCIsInJlcV9jb250ZW50Ijoic2VjX3RzIiwicmVxX3NpZ24iOiJhUFY3RWdjVmpoNC9CeEw0MlgxQ3lYRUFCTU03aUZsK3Q2bEN0ZmpOTENjPSIsInNlY190cyI6IiNHU1BJZkQ0VlJ4OEUxZ1VoUDJDekR6N1JOM3ZCdjdpSUl3bXg1c2RRdDgxTVpCNW1kMkJ5U0lsdnVsVWQifQ%3D%3D; publish_badge_show_info=%220%2C0%2C0%2C1780091507936%22; odin_tt=627229c3cbd2c64c97f07d9711144f4d94dc55e2246606edcc7ff137c2a2947fc748af355704bb3f16c78bca89b8fb8c318849c0a74de4b1e1e676cb1b7255e9",
+        "default": ""
     },
     "bili_cookie": {
         "type": "password", "label": "B站 Cookie", "group": "凭证", "advanced": True,
         "path": "bili_cookie",
         "help": "含 SESSDATA 的 B站 Cookie，用于绕过 412 风控；也可发「B站登录」扫码（扫码结果存在共享 cookie 池）",
-        "default": "buvid3=F4A54186-79A6-9DF8-8804-B0B7B5F2162E63952infoc; b_nut=1788701463; bsource=search_sm; _uuid=A7898268-106D1-F8B10-EC4A-73B710C69915D65272infoc; bili_ticket=eyJhbGciOiJIUzI1NiIsImtpZCI6InMwMyIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3ODg5NjA2NjUsImlhdCI6MTc4ODcwMTQwNSwicGx0IjotMX0.-KKo76_ztIu28x67iE7MAbYtjtv2UQRTB2TJG8ZXTJI; bili_ticket_expires=1788960605; bmg_af_switch=1; bmg_src_def_domain=i2.hdslb.com; buvid_fp=5927570ba842a6cce21a645b14803179; buvid4=C3F4D1E7-EEFA-7362-3C62-8BA37A5E3C0465996-126090621-joqonVuSK2N4kYNOsFxgsSnl/8bDdHAa7EQDwnMVE8qJFEbCIBQZoWrfAwz/DW4+; SESSDATA=1e24b38b%2C1804253507%2Cf672b%2A91CjAUqqKS3z2e4AH5TS9uDdYYf6vG9JASN4RU1rUWFbUdRPdHLzuuoWmkEQJrJooBmuISVjdCYnp6SDFLQm9OUXhLUWItdmNtTW1hUFNBMGhyZXVYUkJTZmdBZ0xzODh4MldsanR6Umk5ZVhNRXdXWmVXX3pHVEs4Q1R6cHF1QTJkUzdBZVZielBnIIEC; bili_jct=9b35e918048d66e68adcdbd8227a3fa3; DedeUserID=275303303; DedeUserID__ckMd5=4bc1444d2336d7ad; sid=5mi29af6; b_lsid=727C5E8D_1A076EB08C6",
+        "default": ""
     },
     "bili_refresh_api_url": {
         "type": "text", "label": "B站刷新接口", "group": "凭证", "advanced": True,
@@ -397,6 +400,10 @@ def _save_config():
     try:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(_CONFIG, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(CONFIG_FILE, 0o600)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -618,19 +625,16 @@ def react_to_message(message_id, emoji_id=None, turn_on=True):
     返回实际使用的表情ID（成功）或 None（失败）——撤销时要用同一个ID。
     """
     try:
-        import requests
+        from utils.api import capabilities, http_post_napcat
+        if not capabilities({}).get("forward"):
+            return None          # 纯官方版没有表情回应能力
         if emoji_id is None:
             emoji_id = random.choice(_emoji_pool())
         emoji_id = int(emoji_id)
-        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
-        token = get_config("ACCESS_TOKEN", "")
         body = {"message_id": int(message_id), "emoji_id": emoji_id}
         if not turn_on:
             body["set"] = False
-        r = requests.post(f"{base}/set_msg_emoji_like",
-                          params={"access_token": token} if token else {},
-                          json=body, timeout=5)
-        d = r.json() if r.status_code == 200 else {}
+        d = http_post_napcat("set_msg_emoji_like", body, timeout=5) or {}
         ok = d.get("status") == "ok" and (d.get("data") or {}).get("result", -1) in _REACT_OK
         vlog("debug", f"表情回应({'加' if turn_on else '撤'}) mid={message_id} "
                       f"emoji={emoji_id} -> {ok}")
@@ -954,7 +958,7 @@ def _send_file(gid, paths):
                "data": {"file": p, "name": os.path.basename(p) or "video.mp4"}}
         try:
             ok = bool(send_message({"message_type": "group",
-                                    "group_id": int(gid)}, [seg])) or ok
+                                    "group_id": str(gid)}, [seg])) or ok
         except Exception as e:
             vlog("error", f"按文件发送失败: {e}")
     return ok
@@ -982,13 +986,10 @@ def _napcat_in_group(gid):
         return gid in cache["ids"]
     ids = set()
     try:
-        import requests
-        from utils.config import get_config
-        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
-        token = get_config("ACCESS_TOKEN", "")
-        r = requests.post(f"{base}/get_group_list",
-                          params={"access_token": token} if token else {}, json={}, timeout=6)
-        d = r.json() if r.status_code == 200 else {}
+        from utils.api import http_get, capabilities
+        if not capabilities({}).get("forward"):
+            return False
+        d = http_get("get_group_list", {"group_id": gid}) or {}
         if d.get("status") == "ok":
             ids = {str(g.get("group_id")) for g in (d.get("data") or []) if g.get("group_id")}
     except Exception as e:
@@ -1009,14 +1010,12 @@ _napcat_group_cache = {"ts": 0.0, "ids": set()}
 
 # ---------------- 按钮回调（官方「回调按钮」type=1） ----------------
 def _napcat_post(action, params):
-    """直接走 NapCat HTTP（按钮回调没有 OneBot 事件，不能走 send_message 的投递器）。"""
+    """NapCat-only 动作统一走 http_post_napcat；纯官方版明确返回失败。"""
     try:
-        import requests
-        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
-        token = get_config("ACCESS_TOKEN", "")
-        r = requests.post(f"{base}/{action}", params={"access_token": token} if token else {},
-                          json=params, timeout=20)
-        d = r.json() if r.status_code == 200 else {}
+        from utils.api import capabilities, http_post_napcat
+        if not capabilities({}).get("forward"):
+            return False
+        d = http_post_napcat(action, params, timeout=20) or {}
         return d.get("status") == "ok"
     except Exception as e:
         vlog("error", f"NapCat {action} 失败: {e}")
@@ -1098,8 +1097,8 @@ def handle(event):
     # 只有双接入实例才会发卡片（也就才会有「看视频 <token>」），单源实例直接不处理。
     if re.search(r"看视频\s+[A-Za-z0-9_-]{4,}", raw):
         try:
-            from utils.api import has_send_router
-            if not has_send_router():
+            from utils.api import capabilities
+            if not capabilities(event).get("markdown"):
                 return False
         except Exception:
             return False

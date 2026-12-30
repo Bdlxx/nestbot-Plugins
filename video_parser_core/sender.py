@@ -379,22 +379,21 @@ class MessageSender:
         try:
             import hashlib
             import os
-            import requests
             from PIL import Image
             from io import BytesIO
             from utils.config import get_config
+            from utils import safe_http
 
             data = b""
             last_err = None
             for _try in range(2):
                 try:
-                    resp = requests.get(str(url), timeout=20, headers={
+                    body, _ct = safe_http.get_bytes(str(url), timeout=20, max_bytes=20 * 1024 * 1024, headers={
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
                         "Referer": "https://www.douyin.com/",
                     })
-                    resp.raise_for_status()
-                    data = resp.content
+                    data = body
                     break
                 except Exception as e:
                     last_err = e

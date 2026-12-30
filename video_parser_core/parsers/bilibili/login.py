@@ -75,11 +75,16 @@ class BilibiliLogin:
         """生成二维码：调 B站生成接口拿 url+qrcode_key，本地生成 PNG 字节返回。"""
         from bilibili_api.utils.network import Api
 
+        try:
+            from utils.config import get_config as _get_cfg
+            _verify = bool(_get_cfg("BILI_TLS_VERIFY", True))
+        except Exception:
+            _verify = True
         data = await Api(
             credential=Credential(),
             url=QR_GENERATE_URL,
             method="GET",
-            verify=False,
+            verify=_verify,      # P2-8：默认校验 TLS；自签代理才配置 BILI_TLS_VERIFY=false
         ).result
         self._qr_key = data["qrcode_key"]
 

@@ -18,6 +18,9 @@ __plugin_name_en__ = "jm_downloader"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "jm命令下载禁漫本子并转PDF分享，自动更新jmcomic库"
 __plugin_author__ = "NestBot"
+__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
+__required_capabilities__ = []
+
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -76,8 +79,8 @@ __config_schema__ = {
     "setting_auto_update": {
         "type": "bool", "label": "自动更新 jmcomic", "group": "参数",
         "path": "settings.auto_update",
-        "help": "后台定时检查并升级实例 venv 里的 jmcomic 库",
-        "default": True,
+        "help": "后台定时检查并升级实例 venv 里的 jmcomic 库（默认关；建议主人用「jm更新」显式触发）",
+        "default": False,
     },
     "setting_recall_enabled": {
         "type": "bool", "label": "消息自动撤回", "group": "参数",
@@ -305,7 +308,7 @@ DEFAULT_CONFIG = {
     },
     "settings": {
         "enabled": True,            # 全局总开关（主人私聊控制 / Web面板）
-        "auto_update": True,        # 自动更新 jmcomic 库
+        "auto_update": False,       # 自动更新 jmcomic 库（默认关，P1-4：供应链风险）
         "update_interval_hours": 24,  # 自动更新检查间隔（小时）
         "send_pdf": True,           # 下载完成后发送 PDF
         "delete_after_send": True,  # 发送后清理本地下载文件
@@ -372,6 +375,10 @@ def _save_config():
     try:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(_CONFIG, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(CONFIG_FILE, 0o600)
+        except Exception:
+            pass
     except Exception as e:
         print(f"[JM下载] 配置保存失败: {e}")
 
@@ -501,51 +508,58 @@ plugins:
 
 # ========== 消息撤回 ==========
 def _http_send_msg(event, message, timeout=None):
-    """通过 NapCat HTTP 发送消息并返回 message_id（用于撤回/确认真实发送成功）。
-    timeout 默认读 settings.http_timeout_seconds（30s）：发送文件等大消息时 NapCat 需读取文件并上传。
-    access_token 放 query 参数（NapCat HTTP 认证在 query/header，body 不识别）；
-    消息体用 POST JSON（文件消息段用 GET 传参会报「未知的消息类型：undefined」）"""
+    """统一走 utils.api.ws_send（双接入投递器 / 纯官方 shim / NapCat），等发送回执拿 message_id。
+
+    返回：None=发送失败；字符串=已发送，空串表示已发出但没等到回执 id。
+    这样纯官方版也能工作，不再直连 NapCat HTTP；失败由上层重试文字消息。
+    """
     try:
-        import requests as _req
+        from utils.api import ws_send
         if timeout is None:
             timeout = float(cfg("http_timeout_seconds", 30) or 30)
-        url = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
-        token = get_config("ACCESS_TOKEN", "")
-        msg_type = event.get("message_type")
-        if msg_type == "group":
-            action, params = "send_group_msg", {"group_id": event.get("group_id")}
-        else:
-            action, params = "send_private_msg", {"user_id": event.get("user_id")}
-        params["message"] = message
-        q = f"?access_token={token}" if token else ""
-        r = _req.post(f"{url}/{action}{q}", json=params, timeout=timeout)
-        data = r.json()
-        if data.get("status") == "ok" and data.get("data"):
-            return data["data"].get("message_id")
-        print(f"[JM下载] HTTP发送失败: {data}")
+        done = threading.Event()
+        box = {}
+
+        def _ack(resp):
+            try:
+                if isinstance(resp, dict):
+                    mid = (resp.get("message_id")
+                           or (resp.get("data") or {}).get("message_id"))
+                    if mid:
+                        box["mid"] = str(mid)
+            finally:
+                done.set()
+
+        ok = ws_send(event, message, on_ok=_ack)
+        if not ok:
+            print("[JM下载] 发送失败（ws_send 返回 False）")
+            return None
+        done.wait(max(0.1, float(timeout)))
+        if "mid" not in box:
+            print(f"[JM下载] 已发送但等回执超时（{timeout}s）")
+        return box.get("mid", "")
     except Exception as e:
-        print(f"[JM下载] HTTP发送异常: {e}")
+        print(f"[JM下载] 发送异常: {e}")
     return None
 
 
 def _schedule_recall(message_id, seconds):
-    """定时撤回单条消息（HTTP delete_msg，access_token 走 query 参数）"""
+    """定时撤回单条消息：走 utils.api.ws_delete_msg（按 sent_routes 自动选通道）。"""
+    import contextvars
+
     def _do_recall():
         try:
-            import requests as _req
-            url = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000")).rstrip("/")
-            token = get_config("ACCESS_TOKEN", "")
-            r = _req.get(f"{url}/delete_msg",
-                         params={"message_id": message_id, "access_token": token},
-                         timeout=float(cfg("recall_http_timeout_seconds", 15) or 15))
-            data = r.json()
-            if data.get("status") == "ok":
+            from utils.api import ws_delete_msg
+            ok = ws_delete_msg(message_id)
+            if ok:
                 print(f"[JM下载] 已撤回消息 {message_id}")
             else:
-                print(f"[JM下载] 撤回失败 {message_id}: {data.get('message','')[:80]}")
+                print(f"[JM下载] 撤回失败 {message_id}")
         except Exception as e:
             print(f"[JM下载] 撤回失败 {message_id}: {e}")
-    t = threading.Timer(max(1, int(seconds)), _do_recall)
+    # Timer 自己覆写了 run()，拿不到多账号 install_thread_context 的包装，手动带上下文
+    _ctx = contextvars.copy_context()
+    t = threading.Timer(max(1, int(seconds)), lambda: _ctx.run(_do_recall))
     t.daemon = True
     t.start()
 
@@ -559,12 +573,13 @@ def _recall_send(event, message, recall_list=None, seconds=None):
     if cfg("recall_enabled", False):
         mid = _http_send_msg(event, message)
         if mid is not None:
-            if recall_list is not None:
+            if mid and recall_list is not None:
                 recall_list.append(mid)
-            secs = seconds if seconds is not None else cfg("recall_prefix_seconds", cfg("recall_seconds", 30))
-            _schedule_recall(mid, secs)
+            if mid:
+                secs = seconds if seconds is not None else cfg("recall_prefix_seconds", cfg("recall_seconds", 30))
+                _schedule_recall(mid, secs)
             return mid
-        # HTTP 失败退回 WS
+        # 发送失败退回普通 send_message
         send_message(event, message)
         return None
     else:
@@ -944,7 +959,7 @@ def _send_pdfs(event, result, task_id=None, recall_list=None):
             if mid is not None:
                 sent_ok += 1
                 print(f"[JM下载] PDF发送成功: {container_path} (mid={mid})")
-                if cfg("recall_enabled", False):
+                if mid and cfg("recall_enabled", False):
                     if recall_list is not None:
                         recall_list.append(mid)
                     # 文件消息撤回：从真实发送成功起，等待较长窗口（file_secs）
@@ -1190,8 +1205,8 @@ def reload_config():
     _load_config()
     _sync_command_labels()
 
-# 启动自动更新后台线程
-if cfg("auto_update", True):
+# 启动自动更新后台线程（默认关闭：未审计的 PyPI 包不自动装进 root 服务）
+if cfg("auto_update", False):
     _auto_thread = threading.Thread(target=_auto_update_loop, daemon=True)
     _auto_thread.start()
     print(f"[JM下载] 自动更新线程已启动（间隔 {cfg('update_interval_hours', 24)}h）")

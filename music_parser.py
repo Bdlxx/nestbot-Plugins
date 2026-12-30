@@ -40,6 +40,9 @@ __plugin_name_en__ = "music_parser"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "点歌：网易云/QQ音乐/酷狗搜索 → markdown 列表卡片（按钮选歌）→ QQ音乐分享卡片 / 语音"
 __plugin_author__ = "NestBot"
+__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
+__required_capabilities__ = []
+
 
 
 # ========== 可配置项声明（面板据此自动生成设置页）==========
@@ -374,6 +377,10 @@ def _save_config():
         tmp = CONFIG_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_CONFIG, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
         os.replace(tmp, CONFIG_FILE)
     except Exception as e:
         print(f"[音乐解析] 保存配置失败: {e}")
@@ -507,6 +514,9 @@ def _detail(platform, song_id):
     if ttl > 0 and data:
         with _DETAIL_CACHE_LOCK:
             _DETAIL_CACHE[ck_key] = (time.time(), data)
+            if len(_DETAIL_CACHE) > 500:          # P2-12：容量上限，避免长期缓慢增长
+                for _k in sorted(_DETAIL_CACHE, key=lambda k: _DETAIL_CACHE[k][0])[:100]:
+                    _DETAIL_CACHE.pop(_k, None)
     return data
 
 
@@ -712,11 +722,11 @@ def _napcat_in(event):
         if not _NAPCAT_IDS_CACHE["ts"] or now - _NAPCAT_IDS_CACHE["ts"] > 60:
             ids = set()
             try:
-                base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000") or "").rstrip("/")
-                tok = get_config("ACCESS_TOKEN", "") or ""
-                r = requests.post(base + "/get_group_list",
-                                  params={"access_token": tok} if tok else {}, json={}, timeout=6)
-                d = r.json() if r.status_code == 200 else {}
+                from utils.api import http_get
+                _mode = str((event.get("_canonical") or {}).get("mode") or "")
+                if _mode == "official" or (not _mode and event.get("_qq_official")):
+                    return False
+                d = http_get("get_group_list", {"group_id": gid}) or {}
                 if d.get("status") == "ok":
                     ids = {str(g.get("group_id")) for g in (d.get("data") or []) if g.get("group_id")}
             except Exception:
@@ -732,30 +742,16 @@ def _napcat_in(event):
 
 # ========== 送达 ==========
 def _send_napcat_json(event, ark):
-    """QQ 音乐 Ark JSON 只能走 NapCat HTTP 直发（官方通道会把它降级成文本）。"""
+    """QQ 音乐 Ark JSON 通过统一 send_message 发；投递器只把它交给支持 JSON 的 NapCat。"""
     try:
-        base = str(get_config("NAPCAT_HTTP", "http://127.0.0.1:3000") or "").rstrip("/")
-        if not base:
-            return False
-        token = str(get_config("ACCESS_TOKEN", "") or "")
-        mt = event.get("message_type")
-        if mt == "group":
-            action, params = "send_group_msg", {"group_id": event.get("group_id")}
-        else:
-            action, params = "send_private_msg", {"user_id": event.get("user_id")}
         seg = {"type": "json", "data": {"data": json.dumps(ark, ensure_ascii=False)}}
-        params["message"] = [seg]
-        q = f"?access_token={token}" if token else ""
-        r = requests.post(f"{base}/{action}{q}", json=params, timeout=30)
-        try:
-            data = r.json()
-        except Exception:
-            data = {}
-        if data.get("status") == "ok":
-            return True
-        print(f"[音乐解析] NapCat 发卡片失败: {str(data)[:160]}")
+        ret = send_message(event, [seg])
+        if ret is False:
+            print("[音乐解析] 发送音乐卡片失败")
+            return False
+        return True
     except Exception as e:
-        print(f"[音乐解析] NapCat 发卡片异常: {type(e).__name__}: {e}")
+        print(f"[音乐解析] 发卡片异常: {type(e).__name__}: {e}")
     return False
 
 
@@ -1580,7 +1576,8 @@ def _qqm_notify_expired():
             qqs = [qqs]
         for qq in qqs:
             try:
-                send_message({"message_type": "private", "user_id": int(qq)}, text)
+                _uid = int(qq) if str(qq).isdigit() else str(qq)   # 官方 openid 也可作目标
+                send_message({"message_type": "private", "user_id": _uid}, text)
             except Exception as e:
                 print(f"[音乐解析] 私聊主人失败: {e}")
     except Exception:

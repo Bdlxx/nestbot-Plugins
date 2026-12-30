@@ -210,6 +210,9 @@ __plugin_name_en__ = "marry"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "群内每日结婚/离婚系统"
 __plugin_author__ = "NestBot"
+__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
+__required_capabilities__ = []
+
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -487,7 +490,7 @@ def rep(k, d='', **kw):
     if r and kw:
         try:
             return r.format(**kw)
-        except:
+        except Exception:
             return r
     return r or d
 
@@ -498,6 +501,10 @@ def setting(k, d=None):
 def _save():
     with open(_CFG_FILE, "w", encoding="utf-8") as f:
         json.dump(_CFG, f, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(_CFG_FILE, 0o600)
+    except Exception:
+        pass
 
 
 MASTER_QQ = get_master_qq()
@@ -518,7 +525,7 @@ def _write_json(path, data):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 note = json.load(f).get("_note")
-        except:
+        except Exception:
             pass
     if note:
         data["_note"] = note
@@ -564,7 +571,7 @@ def load_cd():
                 data = json.load(f)
                 data.pop("_note", None)
                 return data
-        except:
+        except Exception:
             return {}
     return {}
 
@@ -577,15 +584,10 @@ def get_today_key():
 
 def get_group_members(group_id):
     try:
-        url = f"{NAPCAT_HTTP}/get_group_member_list"
-        params = {"group_id": group_id}
-        if ACCESS_TOKEN:
-            params["access_token"] = ACCESS_TOKEN
-        resp = requests.get(url, params=params, timeout=5)
-        if resp.status_code == 200:
-            data = resp.json()
-            if data.get("status") == "ok" and data.get("retcode") == 0:
-                return data.get("data", [])
+        from utils.api import http_get
+        data = http_get("get_group_member_list", {"group_id": str(group_id)}) or {}
+        if data.get("status") == "ok" and data.get("retcode") == 0:
+            return data.get("data", [])
         return []
     except Exception as e:
         plog("error", f"获取群成员失败: {e}")
@@ -635,16 +637,21 @@ def extract_at(event):
                 skip.add(str(v))
         except Exception:
             pass
-    # 双接入：官方机器人 QQ / openid、NapCat 机器人 QQ
-    skip.update({"4016403846", "6198073197416826962",
-                 "CA6D7755B6E355B1C028AB790915273A"})
+    # 双接入：官方机器人 QQ / NapCat 机器人 QQ 按当前账号配置动态跳过（P2-14）
+    for key in ("QQ_AUTOBIND_SELF_QQ", "BOT_QQ"):
+        try:
+            v = get_config(key, "")
+            if v:
+                skip.add(str(v))
+        except Exception:
+            pass
     for seg in event.get("message", []):
         if seg.get("type") != "at":
             continue
         qq = str((seg.get("data") or {}).get("qq") or "")
-        if not qq or qq in skip or not qq.isdigit():
+        if not qq or qq in skip:
             continue
-        return int(qq)
+        return qq
     return None
 
 def handle_marriage(event, target_qq=None, mode="娶"):
@@ -684,10 +691,10 @@ def handle_marriage(event, target_qq=None, mode="娶"):
         target_qq = target.get("user_id")
         target_nick = target.get("nickname", "")
     else:
-        if target_qq == user_id:
+        if str(target_qq) == str(user_id):
             _reply(event, rep("self_marry", "不能娶/嫁自己哦。"))
             return True
-        target_info = next((m for m in members if m.get("user_id") == target_qq), None)
+        target_info = next((m for m in members if str(m.get("user_id")) == str(target_qq)), None)
         if not target_info:
             _reply(event, rep("not_in_group", "对方不在本群，无法结婚。"))
             return True
@@ -836,7 +843,7 @@ def handle_set_prob(event):
             _reply(event, rep("prob_set", "结婚成功率已设置为 {rate}%", rate=rate))
         else:
             _reply(event, rep("prob_range", "概率必须在0-100之间。"))
-    except:
+    except Exception:
         _reply(event, rep("not_number", "请输入数字。"))
     return True
 
@@ -857,7 +864,7 @@ def handle_set_cd(event):
             _reply(event, rep("cd_set", "离婚CD已设置为 {hours} 小时", hours=hours))
         else:
             _reply(event, rep("cd_non_neg", "CD必须是非负数。"))
-    except:
+    except Exception:
         _reply(event, rep("not_number", "请输入数字。"))
     return True
 
@@ -992,4 +999,3 @@ def handle(event):
     if any(k in raw_msg for k in ("我的对象", "娶", "嫁", "离婚")):
         plog("warn", f"命令未匹配 raw={raw_msg!r}")
     return False
-
