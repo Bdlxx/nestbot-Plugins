@@ -227,7 +227,7 @@ __config_schema__ = {
     "context_window": {
         "type": "number", "label": "上下文窗口", "group": "参数",
         "path": "context_window", "min": 1, "max": 200, "step": 1, "unit": "条",
-        "help": "每次送给 AI 的最近消息条数",
+        "help": "每次送给 AI 的最近消息条数（按原文；更早的消息压缩成摘要）",
         "default": 20,
     },
     "split_count": {
@@ -267,7 +267,7 @@ __config_schema__ = {
     "health_check_interval": {
         "type": "number", "label": "健康检查间隔", "group": "参数", "advanced": True,
         "path": "health_check_interval", "min": 60, "max": 86400, "step": 60, "unit": "秒",
-        "help": "主模型失败后多久探测一次、能否切回（源码下限 60 秒）",
+        "help": "后台清理模型冷却记录/过期缓存的周期（不会自动探测切回主模型；回退成功的模型会保持粘性，直到手动切换/重启）",
         "default": 1800,
     },
     "random_reply_acc_max": {
@@ -729,6 +729,8 @@ import re
 import json
 import time
 import sys as _sys
+import copy
+import atexit
 
 try:                      # 老插件里 print 是唯一的即时日志通道：改成行缓冲，避免错序/丢行
     _sys.stdout.reconfigure(line_buffering=True)
@@ -1626,29 +1628,40 @@ _nickname_mtime = 0
 LONG_TERM_MEMORY_FILE = os.path.join(_pd_data_dir(), "long_term_memory.json")
 _memory_cache = None
 _memory_mtime = 0
+_memory_lock = threading.RLock()
 
 def _load_memories():
     global _memory_cache, _memory_mtime
-    try:
-        mtime = os.path.getmtime(LONG_TERM_MEMORY_FILE) if os.path.exists(LONG_TERM_MEMORY_FILE) else 0
-        if _memory_cache is not None and mtime <= _memory_mtime:
-            return _memory_cache
-        if os.path.exists(LONG_TERM_MEMORY_FILE):
-            with open(LONG_TERM_MEMORY_FILE, "r", encoding="utf-8") as f:
-                _memory_cache = json.load(f)
-        else:
-            _memory_cache = {}
-        _memory_mtime = mtime
-    except Exception:
-        _memory_cache = {}
-    return _memory_cache
+    with _memory_lock:
+        try:
+            mtime = os.path.getmtime(LONG_TERM_MEMORY_FILE) if os.path.exists(LONG_TERM_MEMORY_FILE) else 0
+            if _memory_cache is not None and mtime <= _memory_mtime:
+                return copy.deepcopy(_memory_cache)
+            if os.path.exists(LONG_TERM_MEMORY_FILE):
+                with open(LONG_TERM_MEMORY_FILE, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict):
+                    raise ValueError("memory json is not object")
+                _memory_cache = loaded
+                _memory_mtime = mtime
+            else:
+                _memory_cache = {}
+                _memory_mtime = 0
+        except Exception:
+            # 读失败不要用 {} 覆盖已有缓存（否则下一次写盘会清空所有记忆）
+            if _memory_cache is None:
+                return {}
+        return copy.deepcopy(_memory_cache or {})
 
 def _save_memories(memories):
     global _memory_cache, _memory_mtime
-    _memory_cache = memories
-    _memory_mtime = time.time()
-    with open(LONG_TERM_MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(memories, f, ensure_ascii=False, indent=2)
+    with _memory_lock:
+        _atomic_write_json(LONG_TERM_MEMORY_FILE, memories)
+        _memory_cache = copy.deepcopy(memories)
+        try:
+            _memory_mtime = os.path.getmtime(LONG_TERM_MEMORY_FILE)
+        except Exception:
+            _memory_mtime = time.time()
 
 def _norm_memory(item):
     if isinstance(item, dict):
@@ -1673,18 +1686,19 @@ def remember_fact(user_id, fact, kind="fact", scope="global", source="chat"):
     text = _sanitize_memory_text(fact)
     if not text:
         return
-    memories = _load_memories()
-    uid = str(user_id)
-    entries = [_norm_memory(x) for x in (memories.get(uid) or [])]
-    for e in entries:
-        if e["text"][:60] == text[:60] or text.startswith(e["text"][:30]) or \
-                e["text"].startswith(text[:30]):
-            return
-    entries.append({"text": text, "kind": str(kind or "fact"),
-                    "scope": str(scope or "global"), "source": str(source or "chat"),
-                    "at": int(time.time())})
-    memories[uid] = entries[-30:]
-    _save_memories(memories)
+    with _memory_lock:
+        memories = _load_memories()
+        uid = str(user_id)
+        entries = [_norm_memory(x) for x in (memories.get(uid) or [])]
+        for e in entries:
+            if e["text"][:60] == text[:60] or text.startswith(e["text"][:30]) or \
+                    e["text"].startswith(text[:30]):
+                return
+        entries.append({"text": text, "kind": str(kind or "fact"),
+                        "scope": str(scope or "global"), "source": str(source or "chat"),
+                        "at": int(time.time())})
+        memories[uid] = entries[-30:]
+        _save_memories(memories)
 
 
 def _memory_scope(event):
@@ -1708,18 +1722,19 @@ def get_user_memories(user_id, scope=None):
 
 
 def forget_user_memories(user_id, keyword=""):
-    memories = _load_memories()
-    uid = str(user_id)
-    entries = [_norm_memory(x) for x in (memories.get(uid) or [])]
-    before = len(entries)
-    keyword = str(keyword or "").strip()
-    if keyword:
-        entries = [e for e in entries if keyword not in e["text"]]
-    else:
-        entries = []
-    memories[uid] = entries
-    _save_memories(memories)
-    return before - len(entries)
+    with _memory_lock:
+        memories = _load_memories()
+        uid = str(user_id)
+        entries = [_norm_memory(x) for x in (memories.get(uid) or [])]
+        before = len(entries)
+        keyword = str(keyword or "").strip()
+        if keyword:
+            entries = [e for e in entries if keyword not in e["text"]]
+        else:
+            entries = []
+        memories[uid] = entries
+        _save_memories(memories)
+        return before - len(entries)
 
 
 _MEMORY_LLM_AT = {}
@@ -1951,7 +1966,6 @@ CONFIG = {
     #   累计到 random_reply_acc_threshold 就插一句话、然后归零重新累积
     "random_reply_acc_max": 0.1,
     "random_reply_acc_threshold": 1.0,
-    "random_reply_probability": 1.0,          # 0=关闭随机接话 1=开启（咸鱼那边也是 0/1）
 
     # 续接窗口：机器人刚回过某人后，这个人在 N 秒内再说的话不用 @/叫名字也继续回（0=关闭）
     "followup_window_sec": 120,
@@ -2414,7 +2428,7 @@ _health_thread.start()
 
 # 分群独立记忆（带线程锁）
 _HISTORY_FILE = os.path.join(_pd_data_dir(), "ai_history.json")
-_history_lock = threading.Lock()
+_history_lock = threading.RLock()
 
 
 def _load_history_file():
@@ -2428,20 +2442,43 @@ def _load_history_file():
     return {}
 
 
-def _save_history_file():
+_HISTORY_FLUSH_EVT = threading.Event()
+
+
+def _write_history_snapshot(snapshot):
     try:
-        os.makedirs(os.path.dirname(_HISTORY_FILE), exist_ok=True)
-        tmp = _HISTORY_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(message_history, f, ensure_ascii=False)
-        os.replace(tmp, _HISTORY_FILE)
-    except Exception:
-        pass
+        _atomic_write_json(_HISTORY_FILE, snapshot)
+    except Exception as e:
+        print(f"[AI对话] 保存历史失败: {e}")
+
+
+def _save_history_file():
+    """立即把当前 message_history 落盘（显式刷盘/测试/退出时用）。"""
+    with _history_lock:
+        snapshot = copy.deepcopy(message_history)
+    _write_history_snapshot(snapshot)
+
+
+def _mark_history_dirty():
+    _HISTORY_FLUSH_EVT.set()
+
+
+def _history_writer_loop():
+    """去抖 + 后台写：add_to_history 不再在收线程/锁内整份 dump（S1-2）。"""
+    while True:
+        _HISTORY_FLUSH_EVT.wait()
+        time.sleep(0.25)
+        with _history_lock:
+            snapshot = copy.deepcopy(message_history)
+            _HISTORY_FLUSH_EVT.clear()
+        _write_history_snapshot(snapshot)
 
 
 message_history = _load_history_file()
-_history_lock = threading.Lock()
 _nickname_lock = threading.Lock()
+_history_writer = threading.Thread(target=_history_writer_loop, name="pseudo-history-writer", daemon=True)
+_history_writer.start()
+atexit.register(_save_history_file)
 
 # 每会话处理锁，防止同一会话并发回复错乱
 def get_session_key(event):
@@ -2565,7 +2602,7 @@ def add_to_history(event, role, content, triggered=False, has_image=False, user_
         max_hist = CONFIG.get("max_history", 50)
         if len(message_history[key]) > max_hist:
             message_history[key] = message_history[key][-max_hist:]
-        _save_history_file()
+        _mark_history_dirty()
 
 def get_context_for_ai(event):
     with _history_lock:
@@ -2577,8 +2614,12 @@ def get_context_for_ai(event):
         return []
 
     nicknames = load_nicknames()
-    window = CONFIG.get("context_window", 20)
-    raw_limit = 10  # 最新 10 轮保持原始格式，更早的压缩为摘要
+    try:
+        window = int(CONFIG.get("context_window", 20) or 20)
+    except Exception:
+        window = 20
+    window = max(1, min(window, 200))
+    raw_limit = window  # S1-4：最近 window 条保持原文；更早的压缩为摘要
 
     summary = ""
     if len(history_copy) > raw_limit:
@@ -2595,7 +2636,7 @@ def get_context_for_ai(event):
         if summary_lines:
             summary = "[历史摘要]\n" + "\n".join(summary_lines) + "\n"
 
-    recent = history_copy[-min(window, raw_limit):] if len(history_copy) > raw_limit else history_copy[-window:]
+    recent = history_copy[-window:]
 
     context = []
     if summary:
@@ -2624,7 +2665,7 @@ def clear_history(event=None, key=None):
                 del message_history[k]
         else:
             message_history.clear()
-        _save_history_file()
+        _mark_history_dirty()
     print("[AI对话] 历史已清除")
 
 def is_at_me(event):
@@ -2687,7 +2728,9 @@ def _quoted_content(event, limit=200):
         print(f"[AI对话] 取引用消息失败(get_msg): {e}")
     # ② 本地历史兜底（历史只存文本，拿不到图片 url）
     try:
-        for rec in reversed(message_history.get(get_session_key(event)) or []):
+        with _history_lock:
+            _hist_snap = list(message_history.get(get_session_key(event)) or [])
+        for rec in reversed(_hist_snap):
             if str(rec.get("msg_id") or "") == rid and rec.get("role") == "user":
                 return {"name": rec.get("sender_name") or "某人",
                         "qq": rec.get("user_id") or "",
@@ -4625,15 +4668,43 @@ def handle(event):
     # 入会话队列后台处理（AI 调用不阻塞主消息循环；同会话 FIFO 串行，
     # 连续多条消息按到达顺序依次回复，后一条能读到前一条的上下文）
     session_key = get_session_key(event)
-    _ensure_session_worker(session_key)
-    _session_workers[session_key]["q"].put(
-        (event, text, clean_text, images, user_id, has_image, trigger_kind, mentions)
-    )
+    _enqueue_session_item(session_key,
+                          (event, text, clean_text, images, user_id, has_image, trigger_kind, mentions))
     return True
 
 # ============ 会话级 AI 后台队列（不阻塞主消息循环） ============
 _session_workers = {}
-_session_workers_lock = threading.Lock()
+_session_workers_lock = threading.RLock()
+
+
+def _session_worker_loop(session_key, rec):
+    """同会话串行处理；空闲超时自动退出并清理 _session_workers（S1-3）。"""
+    import queue as _queue
+    q = rec["q"]
+    while True:
+        try:
+            idle = max(1, int(CONFIG.get("session_idle_sec", 300) or 300))
+        except Exception:
+            idle = 300
+        try:
+            item = q.get(timeout=idle)
+        except _queue.Empty:
+            with _session_workers_lock:
+                if _session_workers.get(session_key) is rec and q.empty():
+                    _session_workers.pop(session_key, None)
+                    return
+            continue
+        if item is None:
+            break
+        rec["last_active"] = time.time()
+        try:
+            _process_ai_item(*item)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    with _session_workers_lock:
+        if _session_workers.get(session_key) is rec:
+            _session_workers.pop(session_key, None)
 
 
 def _ensure_session_worker(session_key):
@@ -4641,23 +4712,48 @@ def _ensure_session_worker(session_key):
     主消息循环不再被同步请求阻塞；连续多条消息按到达顺序处理。"""
     with _session_workers_lock:
         if session_key in _session_workers:
-            return _session_workers[session_key]
+            rec = _session_workers[session_key]
+            if rec.get("t") is not None and rec["t"].is_alive():
+                return rec
         import queue as _queue
-        q = _queue.Queue()
-        def _run():
-            while True:
-                item = q.get()
-                if item is None:
-                    break
-                try:
-                    _process_ai_item(*item)
-                except Exception:
-                    import traceback
-                    traceback.print_exc()
-        t = threading.Thread(target=_run, daemon=True, name=f"pseudo-{session_key[:20]}")
-        _session_workers[session_key] = {"q": q, "t": t}
+        try:
+            maxsize = max(1, int(CONFIG.get("session_queue_max", 8) or 8))
+        except Exception:
+            maxsize = 8
+        q = _queue.Queue(maxsize=maxsize)
+        rec = {"q": q, "t": None, "last_active": time.time()}
+        t = threading.Thread(target=_session_worker_loop, args=(session_key, rec),
+                             daemon=True, name=f"pseudo-{session_key[:20]}")
+        rec["t"] = t
+        _session_workers[session_key] = rec
         t.start()
-        return _session_workers[session_key]
+        return rec
+
+
+def _enqueue_session_item(session_key, item):
+    """有界入队：满了丢最旧的一条并记录（S1-3：模型慢时不无限堆积）。"""
+    import queue as _queue
+    with _session_workers_lock:
+        rec = _ensure_session_worker(session_key)
+        q = rec["q"]
+        dropped = False
+        try:
+            q.put_nowait(item)
+        except _queue.Full:
+            try:
+                q.get_nowait()          # 丢最旧，保留最新触发
+                dropped = True
+            except _queue.Empty:
+                pass
+            try:
+                q.put_nowait(item)
+            except _queue.Full:
+                print(f"[AI对话] 会话队列已满，丢弃新消息: {session_key}")
+                return False
+        rec["last_active"] = time.time()
+        if dropped:
+            print(f"[AI对话] 会话队列已满，丢弃最旧排队消息: {session_key}")
+        return True
 
 
 def _process_ai_item(event, text, clean_text, images, user_id, has_image,
@@ -4788,7 +4884,9 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
         try:
             if event.get("user_id"):
                 allowed_at.add(str(event.get("user_id")))
-            for rec in (message_history.get(session_key) or []):
+            with _history_lock:
+                _hist_recs = list(message_history.get(session_key) or [])
+            for rec in _hist_recs:
                 if rec.get("role") == "user" and rec.get("user_id"):
                     allowed_at.add(str(rec.get("user_id")))
             for m in (mentions or []):
@@ -4833,7 +4931,9 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
 
 def get_stats():
     stats = {"model": CONFIG.get("current_model", "glm")}
-    for key, history in message_history.items():
+    with _history_lock:
+        _items = [(k, list(v)) for k, v in message_history.items()]
+    for key, history in _items:
         stats[key] = {
             "total": len(history),
             "triggered": sum(1 for h in history if h.get("triggered")),
