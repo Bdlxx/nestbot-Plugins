@@ -15,7 +15,7 @@ JM 本子下载插件
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "JM下载"
 __plugin_name_en__ = "jm_downloader"
-__plugin_version__ = "1.0.1"
+__plugin_version__ = "1.1.0"
 __plugin_desc__ = "jm命令下载禁漫本子并转PDF分享，自动更新jmcomic库"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]
@@ -81,6 +81,12 @@ __config_schema__ = {
         "path": "settings.auto_update",
         "help": "后台定时检查并升级实例 venv 里的 jmcomic 库（默认关；建议主人用「jm更新」显式触发）",
         "default": False,
+    },
+    "setting_jmcomic_version": {
+        "type": "text", "label": "锁定 jmcomic 版本", "group": "参数", "advanced": True,
+        "path": "settings.jmcomic_version",
+        "help": "精确版本号（如 3.1.5）；留空=不自动升级。填写后从 PyPI 下载对应包并校验 SHA256 再装",
+        "default": "",
     },
     "setting_recall_enabled": {
         "type": "bool", "label": "消息自动撤回", "group": "参数",
@@ -266,6 +272,7 @@ __config_schema__ = {
 # ===========================================
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -274,6 +281,7 @@ import sys
 import threading
 import time
 import traceback
+import tempfile
 
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 import requests
@@ -309,6 +317,7 @@ DEFAULT_CONFIG = {
     "settings": {
         "enabled": True,            # 全局总开关（主人私聊控制 / Web面板）
         "auto_update": False,       # 自动更新 jmcomic 库（默认关，P1-4：供应链风险）
+        "jmcomic_version": "",      # 锁定的精确版本（N-5：留空不升级，填写后按 SHA256 校验安装）
         "update_interval_hours": 24,  # 自动更新检查间隔（小时）
         "send_pdf": True,           # 下载完成后发送 PDF
         "delete_after_send": True,  # 发送后清理本地下载文件
@@ -1030,29 +1039,59 @@ def _installed_version():
 
 
 def check_and_update():
-    """检查 PyPI 上 jmcomic 最新版本，有新版则自动升级（子进程隔离，下次下载即生效）"""
+    """按锁定版本 + PyPI SHA256 校验安装 jmcomic（N-5：不再无锁无哈希 pip install -U）。"""
+    pin = str(cfg("jmcomic_version", "") or "").strip()
+    if not pin:
+        print("[JM下载] 未设置 jmcomic_version 锁定版本，跳过自动更新（N-5 供应链防护）")
+        return None
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)?", pin):
+        print(f"[JM下载] jmcomic_version 不是合法版本号: {pin}")
+        return None
     try:
-        r = requests.get("https://pypi.org/pypi/jmcomic/json", timeout=15)
-        latest = r.json()["info"]["version"]
+        meta = requests.get(f"https://pypi.org/pypi/jmcomic/{pin}/json", timeout=15).json()
+        urls = meta.get("urls") or []
+        chosen = (next((u for u in urls if u.get("packagetype") == "bdist_wheel"), None)
+                  or next((u for u in urls if u.get("packagetype") == "sdist"), None))
+        if not chosen:
+            print(f"[JM下载] PyPI 未找到 jmcomic=={pin} 的分发文件")
+            return None
+        expected = str((chosen.get("digests") or {}).get("sha256") or "")
+        if not expected:
+            print("[JM下载] PyPI 响应缺少 sha256，拒绝安装")
+            return None
+        fname = os.path.join(tempfile.gettempdir(), chosen["filename"])
+        r = requests.get(chosen["url"], stream=True, timeout=60)
+        r.raise_for_status()
+        h, size = hashlib.sha256(), 0
+        with open(fname, "wb") as f:
+            for chunk in r.iter_content(65536):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > 50 * 1024 * 1024:
+                    raise RuntimeError("包体超过 50MB")
+                f.write(chunk)
+                h.update(chunk)
+        if h.hexdigest() != expected:
+            raise RuntimeError("SHA256 校验失败")
     except Exception as e:
-        print(f"[JM下载] 获取 jmcomic 最新版本失败: {e}")
+        print(f"[JM下载] 下载/校验 jmcomic=={pin} 失败: {type(e).__name__}: {e}")
         return None
     installed = _installed_version()
-    print(f"[JM下载] jmcomic 版本检查：已装 {installed} / 最新 {latest}")
-    if installed == latest:
-        return latest
-    print(f"[JM下载] 发现新版本 {latest}（当前 {installed}），开始自动更新...")
+    if installed == pin:
+        return pin
+    print(f"[JM下载] 安装已校验的 jmcomic=={pin}（当前 {installed}）...")
     try:
-        p = subprocess.run([_venv_python_or_raise(), "-m", "pip", "install", "-U", "jmcomic"],
+        p = subprocess.run([_venv_python_or_raise(), "-m", "pip", "install", "--no-deps", fname],
                            capture_output=True, text=True, timeout=600)
         if p.returncode == 0:
             new_v = _installed_version()
-            print(f"[JM下载] jmcomic 自动更新成功 → {new_v}")
+            print(f"[JM下载] jmcomic 安装成功 → {new_v}")
             return new_v
-        print(f"[JM下载] jmcomic 自动更新失败: {(p.stderr or p.stdout)[-500:]}")
+        print(f"[JM下载] jmcomic 安装失败: {(p.stderr or p.stdout)[-500:]}")
         return None
     except Exception as e:
-        print(f"[JM下载] jmcomic 自动更新异常: {e}")
+        print(f"[JM下载] jmcomic 安装异常: {e}")
         return None
 
 
