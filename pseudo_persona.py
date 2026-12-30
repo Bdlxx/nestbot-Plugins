@@ -230,6 +230,18 @@ __config_schema__ = {
         "help": "每次送给 AI 的最近消息条数（按原文；更早的消息压缩成摘要）",
         "default": 20,
     },
+    "session_queue_max": {
+        "type": "number", "label": "会话队列上限", "group": "参数", "advanced": True,
+        "path": "session_queue_max", "min": 1, "max": 100, "step": 1, "unit": "条",
+        "help": "每个会话最多排队等待处理的触发消息数；满了丢弃最旧的一条，保留最新消息",
+        "default": 8,
+    },
+    "session_idle_sec": {
+        "type": "number", "label": "会话线程空闲回收", "group": "参数", "advanced": True,
+        "path": "session_idle_sec", "min": 30, "max": 86400, "step": 30, "unit": "秒",
+        "help": "某会话的后台处理线程空闲多久后自动退出并清理；下一条消息会自动重建",
+        "default": 300,
+    },
     "split_count": {
         "type": "number", "label": "分条发送上限", "group": "参数",
         "path": "split_count", "min": 0, "max": 20, "step": 1, "unit": "条",
@@ -301,8 +313,8 @@ __config_schema__ = {
     "default_persona": {
         "type": "textarea", "label": "默认人设（第一层）", "group": "人设", "rows": 6,
         "path": "default_persona",
-        "help": "留空使用内置人设；占位符 {bot_name}（兼容旧写法 {依星}/{羽笙}/{bot_display}）会替换成当前机器人名",
-        "default": "你是{bot_name}。\n说话自然口语，简短，不要客服腔和书面语。\n看到图片时随口评论内容，像朋友聊天一样。",
+        "help": "留空使用与代码内置完全一致的人设；占位符 {bot_name}（兼容旧写法 {依星}/{羽笙}/{bot_display}）会替换成当前机器人名",
+        "default": "",
     },
     "user_persona": {
         "type": "textarea", "label": "自定义人格（伪人人设）", "group": "伪人模式", "rows": 12,
@@ -1926,19 +1938,10 @@ CONFIG = {
     # 当前模型：存模型库里的 id（旧版本是 "glm"/"gemini"，会自动迁移）
     "current_model": "",
     
-    # GLM-4V-Flash 配置
-    "glm": {
-        "api_url": "https://allgpt.xianyuw.cn/v1/chat/completions",
-        "api_key": "",
-        "model": "glm-4v-flash"
-    },
-    
-    # Gemini 2.5 Flash 配置
-    "gemini": {
-        "api_url": "https://allgpt.xianyuw.cn/v1/chat/completions",
-        "api_key": "",
-        "model": "gemini-2.5-flash-preview-05-20"
-    },
+    # 旧 glm/gemini 槽位仅保留空壳用于首次迁移（_ensure_models 读取用户已有旧配置）；
+    # 不再预置任何第三方中转地址，避免新实例落盘带上外站 URL
+    "glm": {"api_url": "", "api_key": "", "model": ""},
+    "gemini": {"api_url": "", "api_key": "", "model": ""},
     
     # 回复配置
     "split_count": 3,
@@ -1974,6 +1977,8 @@ CONFIG = {
     # 上下文配置
     "max_history": 50,
     "context_window": 20,
+    "session_queue_max": 8,       # 每会话有界队列长度（满了丢最旧）
+    "session_idle_sec": 300,      # 会话 worker 空闲回收（秒）
 
     # AI 调用参数
     "temperature": 0.8,
@@ -2356,22 +2361,6 @@ def load_config():
     except Exception as e:
         print(f"[AI对话] 加载配置失败: {e}")
 
-# 配置热更新（文件变化自动重载，无需重启 Bot）
-_PERSONA_CFG_PATH = os.path.join(_pd_data_dir(), "persona_config.json")
-_PERSONA_CFG_MTIME = 0
-
-
-def _ensure_fresh():
-    global _PERSONA_CFG_MTIME
-    try:
-        mtime = os.stat(_PERSONA_CFG_PATH).st_mtime_ns
-        if mtime != _PERSONA_CFG_MTIME:
-            _PERSONA_CFG_MTIME = mtime
-            load_config()
-    except Exception:
-        pass
-
-
 def reload_config():
     """Web 端保存配置后由主程序（SIGUSR1）通知调用，立即重新加载配置"""
     global _own_bot_cache
@@ -2395,9 +2384,9 @@ _unique_model_names(CONFIG.get("models") or [])   # 补齐 id / 显示名去重�
 
 # ============ 模型容错状态（运行时不写入文件）============
 _active_model = None          # 当前实际使用的模型，None=使用 configured
-_primary_fail_time = 0        # 主模型失败时间戳
 _HEALTH_CHECK_INTERVAL = 1800 # 30 分钟健康检查间隔
-_model_lock = threading.Lock()  # 保护 _active_model / _primary_fail_time
+_model_lock = threading.Lock()  # 保护 _active_model
+_PLUGIN_STOP = threading.Event()   # 卸载钩子置位：停后台线程，防重载后旧模块继续写盘
 
 def _health_check():
     """模型库版本的健康检查：只清理到期的冷却记录。
@@ -2414,8 +2403,8 @@ def _health_check():
 
 def _health_check_loop():
     """后台循环：定期清掉过期冷却（很轻，纯内存操作）"""
-    while True:
-        time.sleep(max(int(CONFIG.get("health_check_interval", _HEALTH_CHECK_INTERVAL) or 1800), 60))
+    while not _PLUGIN_STOP.wait(
+            max(int(CONFIG.get("health_check_interval", _HEALTH_CHECK_INTERVAL) or 1800), 60)):
         try:
             _health_check()
         except Exception as e:
@@ -2465,9 +2454,14 @@ def _mark_history_dirty():
 
 def _history_writer_loop():
     """去抖 + 后台写：add_to_history 不再在收线程/锁内整份 dump（S1-2）。"""
-    while True:
-        _HISTORY_FLUSH_EVT.wait()
+    while not _PLUGIN_STOP.is_set():
+        if not _HISTORY_FLUSH_EVT.wait(0.5):
+            continue
+        if _PLUGIN_STOP.is_set():
+            break
         time.sleep(0.25)
+        if _PLUGIN_STOP.is_set():
+            break
         with _history_lock:
             snapshot = copy.deepcopy(message_history)
             _HISTORY_FLUSH_EVT.clear()
@@ -2478,7 +2472,17 @@ message_history = _load_history_file()
 _nickname_lock = threading.Lock()
 _history_writer = threading.Thread(target=_history_writer_loop, name="pseudo-history-writer", daemon=True)
 _history_writer.start()
-atexit.register(_save_history_file)
+_THIS_MODULE = _sys.modules.get(__name__)
+
+
+def _atexit_flush_history():
+    """只有当前仍是本账号在册的模块才落盘；重载后的旧回调必须空操作。"""
+    if _THIS_MODULE is None or _sys.modules.get(__name__) is not _THIS_MODULE:
+        return
+    _save_history_file()
+
+
+atexit.register(_atexit_flush_history)
 
 # 每会话处理锁，防止同一会话并发回复错乱
 def get_session_key(event):
@@ -4512,7 +4516,7 @@ def _is_command_whitelisted(text):
 
 def handle(event):
     """插件入口"""
-    global _active_model, _primary_fail_time
+    global _active_model
     msg_type = event.get("message_type")
     if msg_type not in ["group", "private"]:
         return False
@@ -4682,6 +4686,8 @@ def _session_worker_loop(session_key, rec):
     import queue as _queue
     q = rec["q"]
     while True:
+        if rec.get("closing") or _PLUGIN_STOP.is_set():
+            break
         try:
             idle = max(1, int(CONFIG.get("session_idle_sec", 300) or 300))
         except Exception:
@@ -4940,5 +4946,42 @@ def get_stats():
             "images": sum(1 for h in history if h.get("has_image"))
         }
     return stats
+
+
+def _on_unload():
+    """plugin_loader 卸载钩子（S1-1/重载）：先停旧 writer，再最终刷盘并注销 atexit。"""
+    _PLUGIN_STOP.set()
+    _HISTORY_FLUSH_EVT.set()
+    try:
+        _history_writer.join(timeout=3)
+    except Exception:
+        pass
+    try:
+        _save_history_file()
+    except Exception as e:
+        print(f"[AI对话] 卸载时保存历史失败: {e}")
+    try:
+        import queue as _queue
+        with _session_workers_lock:
+            recs = list(_session_workers.values())
+            for rec in recs:
+                rec["closing"] = True
+                q = rec["q"]
+                while True:
+                    try:
+                        q.get_nowait()
+                    except _queue.Empty:
+                        break
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        atexit.unregister(_atexit_flush_history)
+    except Exception:
+        pass
+
 
 __all__ = ["handle", "clear_history", "get_stats"]
