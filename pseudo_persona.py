@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.4.1"
+__plugin_version__ = "1.5.0"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
@@ -2345,10 +2345,21 @@ def load_config():
                 # 重启后静默退回普通模式，群友回复机器人完全没反应，日志里也看不出来。
                 CONFIG.setdefault("group_chat_modes", {})
                 _cm = (CONFIG.get("chat_mode") or "").strip().lower()
+                _gm = CONFIG.get("group_chat_modes") or {}
+                _pseudo_on = [g for g, v in _gm.items()
+                              if str(v).strip().lower() == "pseudo" and _pt_enabled(g, "pseudo")]
+                _pseudo_off = [g for g, v in _gm.items()
+                               if str(v).strip().lower() == "pseudo" and not _pt_enabled(g, "pseudo")]
+                if _pseudo_on or _pseudo_off:
+                    print(f"[AI对话] 按群伪人：生效 {len(_pseudo_on)} 个{_pseudo_on}；"
+                          f"开关未开不生效 {len(_pseudo_off)} 个{_pseudo_off}（群内先「开启AI对话」）")
                 if _cm != "pseudo":
-                    print(f"[AI对话] ⚠ 对话模式 = {_cm or '(空=普通模式)'}："
-                          f"「被回复 / 随机接话 / 续接窗口」**都不生效**，只认 @ 与唤醒词"
-                          f"（要这几种触发就在面板「对话模式」选伪人模式）")
+                    if _pseudo_on:
+                        print(f"[AI对话] 全局对话模式 = {_cm or '(空=普通模式)'}，按群伪人生效 {len(_pseudo_on)} 个")
+                    else:
+                        print(f"[AI对话] ⚠ 对话模式 = {_cm or '(空=普通模式)'}："
+                              f"「被回复 / 随机接话 / 续接窗口」**都不生效**，只认 @ 与唤醒词"
+                              f"（要这几种触发就在面板「对话模式」选伪人模式）")
     except Exception as e:
         print(f"[AI对话] 加载配置失败: {e}")
 
@@ -2650,18 +2661,18 @@ def get_context_for_ai(event):
     return context
 
 def clear_history(event=None, key=None):
+    key = key or (get_session_key(event) if event else None)
     with _history_lock:
         if key:
             if key in message_history:
                 del message_history[key]
         elif event:
-            k = get_session_key(event)
-            if k in message_history:
-                del message_history[k]
+            pass
         else:
             message_history.clear()
         _mark_history_dirty()
     print("[AI对话] 历史已清除")
+    _reset_session_runtime(key)
 
 def _self_ids(event=None):
     """本账号在双接入下的全部自家 ID：NapCat QQ + 官方群内 QQ + 事件 self_id。"""
@@ -2777,26 +2788,29 @@ _reply_owner_lock = threading.Lock()
 _reply_owner_pending = set()
 
 
-def _reply_is_from_bot(mid, bot_qq, timeout=3):
-    """问 NapCat：这条被回复的消息是不是机器人自己发的（**收线程不联网**）。
+def _reply_is_from_bot(mid, own_ids, timeout=3):
+    """问 NapCat：这条被回复的消息是不是本账号自家号码发的（**收线程不联网**）。
 
     命中缓存直接返回；没缓存 → 起后台线程去查并缓存，本次先当 False（下一条生效）。
     为什么要问：`_own_msg_ids` 只活在内存里 —— 进程重启后清空，而群友往往回复的
     是重启前那条消息。
     """
+    ids = ({str(own_ids)} if isinstance(own_ids, (str, int))
+           else {str(x).strip() for x in (own_ids or []) if str(x).strip()})
     key = str(mid)
     with _reply_owner_lock:
         if key in _reply_owner_cache:
             return _reply_owner_cache[key]
-    _kick_reply_owner_lookup(key, str(bot_qq), timeout)
+    _kick_reply_owner_lookup(key, ",".join(sorted(ids)), timeout)
     return False
 
 
-def _kick_reply_owner_lookup(key, bot_qq, timeout=3):
+def _kick_reply_owner_lookup(key, own_ids_csv, timeout=3):
     with _reply_owner_lock:
         if key in _reply_owner_cache or key in _reply_owner_pending:
             return
         _reply_owner_pending.add(key)
+    own_ids = {x for x in str(own_ids_csv or "").split(",") if x}
 
     def _run():
         try:
@@ -2805,7 +2819,7 @@ def _kick_reply_owner_lookup(key, bot_qq, timeout=3):
             if not d:
                 return                     # 查不到（消息太旧/被删）：不缓存
             uid = str((d.get("sender") or {}).get("user_id") or "")
-            ok = bool(uid) and uid == str(bot_qq)
+            ok = bool(uid) and uid in own_ids
             with _reply_owner_lock:
                 _reply_owner_cache[key] = ok
             if ok:
@@ -2821,14 +2835,15 @@ def _kick_reply_owner_lookup(key, bot_qq, timeout=3):
 def _is_reply_to_me(event):
     """消息是不是**回复机器人自己的消息**。
 
-    判定顺序：① 本进程发过的 id（O(1)）→ ② 问 NapCat 那条消息的发送者。
+    判定顺序：① 本进程发过的 id（O(1)）→ ② 问 NapCat 那条消息的发送者是否在自家 ID 集合。
+    自家 ID = _self_ids(event)（NapCat QQ + 官方群内 QQ + 事件 self_id），双接入都认。
     旧实现只要看到 reply 段就 True —— 别人回复别人也算，伪人模式下会乱插话；
     但另一种反向失效也踩过（2026-11-01）：实例 main.py 缺 echo 分发 → 自己发过的 id
     一条都没记住 → 「被回复触发」永远不成立，群友回复机器人等于石沉大海。
     """
+    own = _self_ids(event)
     with _own_msg_lock:
         known = tuple(_own_msg_ids.keys())
-    bot_qq = str(event.get("self_id", get_config("BOT_QQ", "")))
     for seg in event.get("message", []):
         if seg.get("type") != "reply":
             continue
@@ -2837,7 +2852,7 @@ def _is_reply_to_me(event):
             continue
         if mid in known:
             return True
-        if _reply_is_from_bot(mid, bot_qq):
+        if _reply_is_from_bot(mid, own):
             return True
     return False
 
@@ -2995,7 +3010,7 @@ _SUPPLEMENT_PSEUDO = """<system_instructions>
 
 熟练掌握网络用语，回答的内容要尽可能的口语化，避免书面语和过于正式的措辞。
 
-声称自己的信息来源于"网上看到的"、"朋友说的"、"之前听说的"。
+    被问到信息来源时按实情说（例如自己上网查到的），不要编造不存在的出处，也不要暴露自己是 AI。
 
 不要使用语气词来表达情绪，过于可爱、卑微、听话的回复绝对会暴露你的ai身份，所以请不要发送"略略略""哼"这些带有强烈个人情绪的话。
 
@@ -3058,12 +3073,10 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
     bot_display = CONFIG.get("bot_name") or get_bot_name()
 
     # ===== 第一层：默认人设（保底 · 仅核心信息；可通过 web 配置 default_persona 覆盖） =====
-    _builtin_default = f"""你是{bot_display}，一个温柔可爱的女孩子。
-性格：温柔体贴、善解人意、偶尔撒娇卖萌
-风格：用简短句子、语气词（呀呢嘛啦）、偶尔带一个**自己临场编的**颜文字（不给现成样例，别固定用同一个、也别每句都挂）
-像朋友聊天，不要像客服。
+    _builtin_default = f"""你是{bot_display}，跟群里的人像朋友一样自然聊天。
+    风格：简短、口语化、别端着；不写括号旁白，也不用固定语气套路，具体说话分寸以[系统补充指令]为准。
 
-看到图片时要自然地评论图片内容，像朋友一样聊天。"""
+    看到图片时自然地评论内容，像朋友随口说一句。"""
     default_persona = (CONFIG.get("default_persona") or "").strip() or _builtin_default
     if default_persona != _builtin_default:
         # 自定义默认人设的占位符替换（简单 replace，同 [nick] 机制）：
@@ -3086,8 +3099,10 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
     else:
         combined = default_persona
 
-    # 统一附加：分段规则（保障基础输出格式，不随人设变化）
-    combined += "\n\n[消息分段规则]\n如果你要表达多句话，请用 |#|#| 分隔每句话，例如：\n\"今天天气真好呀|#|#|一起出去玩吗~\"\n系统会自动按 |#|#| 拆分发送。一句回复不需要分段。"
+    # 统一附加：分段规则（保障基础输出格式，不随人设变化；补充指令已有则不重复写一遍）
+    _supp = _supplement_instructions(mode)
+    if "|#|#|" not in _supp:
+        combined += "\n\n[消息分段规则]\n如果你要表达多句话，请用 |#|#| 分隔每句话，例如：\n\"今天天气真好呀|#|#|一起出去玩吗~\"\n系统会自动按 |#|#| 拆分发送。一句回复不需要分段。"
 
     # 表情包能力（[表情包权限=真/假] + 标签清单 + 发送规范）
     try:
@@ -3119,7 +3134,7 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
 
     # ===== 系统补充指令（硬编码：群聊伪装/输出规范，非人格层）——放在 system prompt 最后 =====
     # 不可通过配置修改，保障行为规范稳定
-    combined += "\n\n[系统补充指令]\n" + _supplement_instructions(mode)
+    combined += "\n\n[系统补充指令]\n" + _supp
 
     # ===== 好感度：只给「今天还能记几分」，并且明确"不要影响回复本身"（降频中的人不给）=====
     # 放在触发说明**之前**：触发/对象识别才是要压在最末、权重最高的东西，
@@ -4044,7 +4059,13 @@ def _cmd_disable(event, raw, kw):
     if not is_group_admin(event):
         return _require_group_admin(event)
     if event.get("message_type") == "group":
-        _pt_set(event.get("group_id"), "pseudo", False)
+        gid = str(event.get("group_id"))
+        _pt_set(gid, "pseudo", False)
+        gm = dict(CONFIG.get("group_chat_modes") or {})
+        if str(gm.get(gid) or "").strip().lower() == "pseudo":
+            gm[gid] = "normal"
+            CONFIG["group_chat_modes"] = gm
+            save_config()
         send_message(event, "AI 对话已在本群关闭")
     else:
         CONFIG["enabled"] = False
@@ -4131,11 +4152,12 @@ def _gid_key(event):
 
 
 def _chat_mode_for(event):
-    """本会话实际生效的对话模式：群设置 → 全局 chat_mode → normal"""
+    """本会话实际生效的对话模式：群设置（需本群 AI 开关开）→ 全局 chat_mode → normal"""
     if event.get("message_type") == "group":
         gm = CONFIG.get("group_chat_modes") or {}
-        v = str(gm.get(_gid_key(event)) or "").strip().lower()
-        if v in ("normal", "pseudo"):
+        gid = _gid_key(event)
+        v = str(gm.get(gid) or "").strip().lower()
+        if v in ("normal", "pseudo") and (v != "pseudo" or _pt_enabled(gid, "pseudo")):
             return v
     return (CONFIG.get("chat_mode") or "normal").strip().lower()
 
@@ -4310,35 +4332,41 @@ def _is_own_bot(user_id):
         return False
 
 
-_last_reply = {}                      # 会话 -> (上次回复的对象 uid, 时间戳)，用于"续接窗口"
+_last_reply = {}                      # 会话 -> [(uid, ts), ...]（最近回复过的多人，供续接窗口）
+_LAST_REPLY_MAX = 3
 _last_reply_lock = threading.Lock()
 
 
 def _mark_replied(event, user_id):
-    """记下"刚回过谁"，续接窗口靠它"""
+    """记下"刚回过谁"（保留最近 3 人），续接窗口靠它"""
     try:
+        key = get_session_key(event)
+        uid = str(user_id)
+        ts = time.time()
         with _last_reply_lock:
-            _last_reply[get_session_key(event)] = (str(user_id), time.time())
+            rec = [(u, t) for u, t in _last_reply.get(key, []) if u != uid]
+            rec.insert(0, (uid, ts))
+            _last_reply[key] = rec[:_LAST_REPLY_MAX]
     except Exception:
         pass
 
 
 def _is_followup(event):
-    """续接窗口：上一次回复的就是这个人，且还在窗口内 → 这条也回（不用 @/叫名字）"""
+    """续接窗口：最近回复过的这个人还在窗口内 → 这条也回（不用 @/叫名字）"""
     if event.get("message_type") != "group":
         return False
     window = float(CONFIG.get("followup_window_sec", 120) or 0)
     if window <= 0:
         return False
     try:
+        key = get_session_key(event)
+        uid = str(event.get("user_id"))
+        now = time.time()
         with _last_reply_lock:
-            rec = _last_reply.get(get_session_key(event))
+            rec = list(_last_reply.get(key, []))
         if not rec:
             return False
-        uid, ts = rec
-        if str(event.get("user_id")) != uid:
-            return False
-        return (time.time() - float(ts)) <= window
+        return any(u == uid and now - float(ts) <= window for u, ts in rec)
     except Exception:
         return False
 
@@ -4346,7 +4374,11 @@ def _is_followup(event):
 
 
 _acc = {}                             # 会话 -> 已累积的浮点（咸鱼那套随机累积器）
+_acc_ts = {}                          # 会话 -> 最近一次累积时间（TTL 过期）
+_acc_refund = {}                      # 会话 -> 随机接话命中但被降频跳过时退还的累积值
 _acc_lock = threading.Lock()
+_LAST_PRUNE = [0.0]
+_PRUNE_INTERVAL = 60.0
 
 
 # ============ 自适应降频（滑动窗口 + 自增自减权重）============
@@ -4355,7 +4387,7 @@ _acc_lock = threading.Lock()
 #   · 窗口内触发次数超过 free_n → 每次再触发就 w -= step（默认 0.03，可改到 0.001 级别）
 #   · 他的节奏缓下来（窗口内次数回落到 free_n 以内）→ 每次触发 w += recover
 #   · 长时间不说话 → 每 recover_sec 秒自动 w += recover
-# 权重夹在 [floor, 1.0]；主人的权重恒为 1.0。
+# 权重夹在 [floor, 1.0]；主人下限抬高到 max(floor, 0.5)，仍受降频约束。
 # 为什么不再用「1 - step×(n-free_n)」那种一次算到位的式子：那等于每多一次触发就一次性掉
 # 好几分（0.85→0.70→0.55），降得太狠、也不可细调；增量式每次只动一个小浮点，平滑得多。
 _recent_triggers = {}            # 会话 -> {qq: [ts, ...]}（窗口内的触发时间戳）
@@ -4404,8 +4436,6 @@ def _note_trigger(event, user_id):
             if len(arr) > 500:
                 del arr[:-250]
             n = sum(1 for t in arr if now - t <= window)
-            if is_master(event):
-                return 1.0, n
             wd = _weights.setdefault(key, {})
             cur = wd.get(str(user_id))
             w = float(cur[0]) if cur else 1.0
@@ -4418,7 +4448,8 @@ def _note_trigger(event, user_id):
                 w = max(floor, w - step)
             else:
                 w = min(1.0, w + recover)
-            w = max(floor, min(1.0, w))
+            _eff_floor = max(floor, 0.5) if is_master(event) else floor
+            w = max(_eff_floor, min(1.0, w))
             wd[str(user_id)] = [w, now]
             return w, n
     except Exception:
@@ -4426,10 +4457,8 @@ def _note_trigger(event, user_id):
 
 
 def _weight_for(event, user_id):
-    """只读当前权重（会先按"多久没触发"补上时间回升）。主人恒 1.0。"""
+    """只读当前权重（会先按"多久没触发"补上时间回升；主人下限 0.5，仍受降频约束）。"""
     try:
-        if is_master(event):
-            return 1.0, 0
         free_n, window, _step, floor, _gap, recover, recover_sec = _throttle_params()
         key = get_session_key(event)
         now = time.time()
@@ -4441,7 +4470,8 @@ def _weight_for(event, user_id):
             if recover_sec > 0 and now - last >= recover_sec:
                 w = min(1.0, w + recover * int((now - last) // recover_sec))
                 _weights.setdefault(key, {})[str(user_id)] = [w, now]
-        return max(floor, min(1.0, w)), n
+        _eff_floor = max(floor, 0.5) if is_master(event) else floor
+        return max(_eff_floor, min(1.0, w)), n
     except Exception:
         return 1.0, 0
 
@@ -4454,12 +4484,17 @@ def _reply_gap_required(weight):
     return gap_base / max(0.05, weight)
 
 
-def _last_reply_of(event):
-    """上一次回这个人的时间戳（没有就 None）"""
+def _last_reply_of(event, user_id=None):
+    """上一次回这个人（或本会话最近一次）的时间戳，没有就 None"""
     try:
         with _last_reply_lock:
-            rec = _last_reply.get(get_session_key(event))
-        return float(rec[1]) if rec else None
+            rec = _last_reply.get(get_session_key(event)) or []
+        if user_id is not None:
+            for u, t in rec:
+                if u == str(user_id):
+                    return float(t)
+            return None
+        return float(rec[0][1]) if rec else None
     except Exception:
         return None
 
@@ -4606,22 +4641,135 @@ def _bump_acc(event):
     if thr <= 0 or gain_max <= 0:
         return False
     key = get_session_key(event)
+    now = time.time()
+    _prune_runtime_state(now)
     gain = random.uniform(0, gain_max)
     with _acc_lock:
-        cur = float(_acc.get(key, 0.0)) + gain
+        if now - _acc_ts.get(key, now) > 3600:
+            cur = 0.0                    # 超过 1 小时没消息：重新累积，避免深夜被白天攒的值突然插话
+        else:
+            cur = float(_acc.get(key, 0.0))
+        cur += gain
         if cur < thr:
             _acc[key] = cur
+            _acc_ts[key] = now
             return False
         _acc[key] = 0.0               # 触发后归零，重新累积
+        _acc_ts[key] = now
+        _acc_refund[key] = min(thr * 0.95, max(0.0, cur - thr))
         return True
+
+
+def _refund_acc(event):
+    """随机接话命中却被降频跳过：把累积值退还，下一轮不用从 0 重攒。"""
+    try:
+        with _acc_lock:
+            val = _acc_refund.pop(get_session_key(event), None)
+            if val is not None:
+                _acc[get_session_key(event)] = val
+    except Exception:
+        pass
+
+
+def _consume_acc_refund(event):
+    """随机接话真的进入回复队列：丢掉退款快照。"""
+    try:
+        with _acc_lock:
+            _acc_refund.pop(get_session_key(event), None)
+    except Exception:
+        pass
 
 
 def _reset_acc(event):
     try:
         with _acc_lock:
-            _acc[get_session_key(event)] = 0.0
+            key = get_session_key(event)
+            _acc[key] = 0.0
+            _acc_ts[key] = time.time()
+            _acc_refund.pop(key, None)
     except Exception:
         pass
+
+
+def _prune_runtime_state(now=None, force=False):
+    """清理伪人运行时过期会话（累积/续接/降频），避免内存字典无界增长。"""
+    now = now or time.time()
+    if not force and now - _LAST_PRUNE[0] < _PRUNE_INTERVAL:
+        return
+    _LAST_PRUNE[0] = now
+    try:
+        with _acc_lock:
+            for k, ts in list(_acc_ts.items()):
+                if now - float(ts) > 3600:
+                    _acc.pop(k, None)
+                    _acc_ts.pop(k, None)
+                    _acc_refund.pop(k, None)
+            if len(_acc) > 2000:
+                for k in list(_acc)[:len(_acc) - 1000]:
+                    _acc.pop(k, None)
+                    _acc_ts.pop(k, None)
+                    _acc_refund.pop(k, None)
+        with _last_reply_lock:
+            for k, rec in list(_last_reply.items()):
+                kept = [(u, t) for u, t in rec if now - float(t) <= 3600]
+                if kept:
+                    _last_reply[k] = kept
+                else:
+                    _last_reply.pop(k, None)
+        with _recent_triggers_lock:
+            for k, wd in list(_weights.items()):
+                if all(now - float(v[1]) > 7200 for v in wd.values()):
+                    _weights.pop(k, None)
+            for k, td in list(_recent_triggers.items()):
+                alive = {u: [t for t in arr if now - float(t) <= 7200]
+                         for u, arr in td.items()}
+                alive = {u: arr for u, arr in alive.items() if arr}
+                if alive:
+                    _recent_triggers[k] = alive
+                else:
+                    _recent_triggers.pop(k, None)
+    except Exception as e:
+        print(f"[AI对话] 伪人状态清理失败: {e}")
+
+
+def _reset_session_runtime(key=None):
+    """清历史时同步归零伪人累积/续接/降频状态，并丢弃该会话排队中的旧触发。"""
+    try:
+        with _acc_lock:
+            if key:
+                _acc.pop(key, None)
+                _acc_ts.pop(key, None)
+                _acc_refund.pop(key, None)
+            else:
+                _acc.clear()
+                _acc_ts.clear()
+                _acc_refund.clear()
+        with _last_reply_lock:
+            if key:
+                _last_reply.pop(key, None)
+            else:
+                _last_reply.clear()
+        with _recent_triggers_lock:
+            if key:
+                _recent_triggers.pop(key, None)
+                _weights.pop(key, None)
+            else:
+                _recent_triggers.clear()
+                _weights.clear()
+        import queue as _queue
+        with _session_workers_lock:
+            recs = [_session_workers.get(key)] if key else list(_session_workers.values())
+            for rec in recs:
+                if not rec:
+                    continue
+                q = rec["q"]
+                while True:
+                    try:
+                        q.get_nowait()
+                    except _queue.Empty:
+                        break
+    except Exception as e:
+        print(f"[AI对话] 重置伪人状态失败: {e}")
 
 
 # ============ 指令白名单：命令类消息不交给 AI ============
@@ -4797,11 +4945,6 @@ def handle(event):
     _peer_bot = (msg_type == "group" and _is_own_bot(user_id))
     # 随机累积：所有真人的群消息都参与累加（含 @ 别人的、图片），攒够阈值就插话
     _acc_hit = False
-    if msg_type == "group" and mode == "pseudo" and not _peer_bot and (text or images):
-        try:
-            _acc_hit = _bump_acc(event)
-        except Exception:
-            _acc_hit = False
     if msg_type == "private":
         triggered = True  # 私聊默认直接对话，无需 @ 或提及名字
         trigger_kind = "private"
@@ -4820,19 +4963,25 @@ def handle(event):
         print("[AI对话] 被回复触发（伪人模式）")
         triggered = True
         trigger_kind = "reply"
-    elif mode == "pseudo" and not _peer_bot and _acc_hit:
-        print(f"[AI对话] 随机接话命中（累积到 {CONFIG.get('random_reply_acc_threshold')}）: {(text or '')[:24]}")
-        triggered = True
-        trigger_kind = "random"
     elif mode == "pseudo" and not _peer_bot and _is_followup(event):
         print(f"[AI对话] 续接触发（刚回过的同一个人）: {text[:24] if text else ''}")
         triggered = True
         trigger_kind = "followup"
+    elif mode == "pseudo" and not _peer_bot and (text or images):
+        # 随机接话放最后：不抢占 @/唤醒词/被回复/续接窗口，也不消耗它们的触发权
+        try:
+            _acc_hit = _bump_acc(event)
+        except Exception:
+            _acc_hit = False
+        if _acc_hit:
+            print(f"[AI对话] 随机接话命中（累积到 {CONFIG.get('random_reply_acc_threshold')}）: {(text or '')[:24]}")
+            triggered = True
+            trigger_kind = "random"
 
     if not triggered:
         # 非触发消息：私聊全部记录；群聊默认仅记录与机器人相关的消息（回复/提及），
         # 避免无关闲聊污染 AI 上下文（可通过 record_group_unrelated 开启全记录）
-        if msg_type == "group" and not is_reply_to_me(event) and not CONFIG.get("record_group_unrelated", False):
+        if msg_type == "group" and not _is_reply_to_me(event) and not CONFIG.get("record_group_unrelated", False):
             return False
         add_to_history(event, "user", _text_with_mentions(text or "[图片]", mentions),
                        triggered=triggered, has_image=has_image, user_id=user_id)
@@ -4842,10 +4991,12 @@ def handle(event):
     _weight, _seen = _note_trigger(event, user_id)
     if _weight < 1.0:
         _gap = _reply_gap_required(_weight)
-        _last = _last_reply_of(event)
+        _last = _last_reply_of(event, user_id)
         if _gap > 0 and _last is not None and (time.time() - _last) < _gap:
             print(f"[AI对话] 降频跳过：{user_id} 窗口内第 {_seen} 次触发 → 权重 {_weight:.2f}，"
-                  f"距上次回复 {(time.time() - _last):.0f}s < 要求 {_gap:.0f}s")
+                   f"距上次回复 {(time.time() - _last):.0f}s < 要求 {_gap:.0f}s")
+            if trigger_kind == "random":
+                _refund_acc(event)
             add_to_history(event, "user", _text_with_mentions(text or "[图片]", mentions),
                            triggered=triggered, has_image=has_image, user_id=user_id)
             return False
@@ -4853,10 +5004,14 @@ def handle(event):
     if random.random() > _p_eff:
         if _weight < 1.0:
             print(f"[AI对话] 降频跳过：{user_id} 窗口内第 {_seen} 次触发 → 权重 {_weight:.2f}，"
-                  f"实际概率 {_p_eff:.2f}")
+                   f"实际概率 {_p_eff:.2f}")
+        if trigger_kind == "random":
+            _refund_acc(event)
         add_to_history(event, "user", _text_with_mentions(text or "[图片]", mentions),
                        triggered=triggered, has_image=has_image, user_id=user_id)
         return False
+    if trigger_kind == "random":
+        _consume_acc_refund(event)
 
     clean_text = re.sub(r'@\S+\s*', '', text).strip() if text else ""
     # 去掉开头的 bot name，避免 AI 看到自己名字后复读
