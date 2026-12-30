@@ -8,11 +8,11 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.6.0"
+__plugin_version__ = "1.6.1"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual", "official"]
+__required_capabilities__ = ["text", "image", "voice"] # 表情包仅 NapCat，官方单通道自动跳过
 
 
 # ============================================================================

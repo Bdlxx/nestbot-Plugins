@@ -207,11 +207,11 @@ def cache_avatar(avatar_url, qq):
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "结婚插件"
 __plugin_name_en__ = "marry"
-__plugin_version__ = "1.0.0"
+__plugin_version__ = "1.0.1"
 __plugin_desc__ = "群内每日结婚/离婚系统"
 __plugin_author__ = "NestBot"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual", "official"]
+__required_capabilities__ = ["image"]                  # 头像图（官方走 markdown 图，NapCat 走 image 段）
 
 
 # ============================================================================

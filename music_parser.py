@@ -37,11 +37,11 @@ from utils.timeutil import stamp as _tz_stamp
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "音乐解析"
 __plugin_name_en__ = "music_parser"
-__plugin_version__ = "1.0.0"
+__plugin_version__ = "1.0.1"
 __plugin_desc__ = "点歌：网易云/QQ音乐/酷狗搜索 → markdown 列表卡片（按钮选歌）→ QQ音乐分享卡片 / 语音"
 __plugin_author__ = "NestBot"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual", "official"]
+__required_capabilities__ = ["voice", "markdown"]      # 列表卡/按钮仅官方，NapCat-only 降级文本+语音
 
 
 
@@ -1504,6 +1504,36 @@ def _qqm_cookie_alert_path():
         return os.path.join(DATA_DIR, "music_parser_cookie_alert.json")
 
 
+def _qqm_request_account_reload():
+    """只通知当前账号重载配置（多账号单进程下不能对全进程发 SIGUSR1）。"""
+    try:
+        from utils.paths import home_dir
+        qq = str(get_config("BOT_QQ", "") or "").strip()
+        if not qq:
+            return False
+        sock_path = (os.environ.get("ACCOUNT_CTL_SOCK")
+                     or os.path.join(home_dir(), "data", "account_ctl.sock"))
+        import socket as _socket
+        req = (json.dumps({"cmd": "reload", "qq": qq}, ensure_ascii=False) + "\n").encode("utf-8")
+        if hasattr(_socket, "AF_UNIX"):
+            s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            addr = sock_path
+        else:
+            s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            with open(sock_path + ".port", encoding="utf-8") as pf:
+                addr = ("127.0.0.1", int(pf.read().strip()))
+        try:
+            s.settimeout(3)
+            s.connect(addr)
+            s.sendall(req)
+        finally:
+            s.close()
+        return True
+    except Exception as e:
+        print(f"[音乐解析] 通知当前账号重载失败: {type(e).__name__}: {e}")
+        return False
+
+
 def _qqm_save_cookie(cookie):
     """写 cookie_qq 到「所有账号」的 music_parser_config.json + 当前内存。"""
     paths = []
@@ -1540,12 +1570,7 @@ def _qqm_save_cookie(cookie):
         os.remove(_qqm_cookie_alert_path())
     except Exception:
         pass
-    try:
-        import signal
-        if hasattr(signal, "SIGUSR1"):
-            os.kill(os.getpid(), signal.SIGUSR1)
-    except Exception:
-        pass
+    _qqm_request_account_reload()
 
 
 def _qqm_notify_expired():

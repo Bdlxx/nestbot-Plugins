@@ -12,11 +12,11 @@ video_parser_core/ 目录为该仓库核心代码的移植（含 astrbot 兼容�
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "视频解析"
 __plugin_name_en__ = "video_parser"
-__plugin_version__ = "1.0.0"
+__plugin_version__ = "1.0.1"
 __plugin_desc__ = "多平台视频/图文解析去水印（B站/抖音/微博/小红书/快手/YouTube等16平台）"
 __plugin_author__ = "NestBot"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual", "official"]
+__required_capabilities__ = ["video", "forward"]       # 合并转发仅 NapCat，官方单通道降级
 
 
 # ============================================================================

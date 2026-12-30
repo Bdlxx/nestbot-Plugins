@@ -15,11 +15,11 @@ JM 本子下载插件
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "JM下载"
 __plugin_name_en__ = "jm_downloader"
-__plugin_version__ = "1.0.0"
+__plugin_version__ = "1.0.1"
 __plugin_desc__ = "jm命令下载禁漫本子并转PDF分享，自动更新jmcomic库"
 __plugin_author__ = "NestBot"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual", "official"]
+__required_capabilities__ = ["file"]                   # PDF 文件发送；官方单通道无法撤回他人消息
 
 
 # ============================================================================
