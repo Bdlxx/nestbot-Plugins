@@ -128,7 +128,8 @@ def reload_config():
     if _h("_ensure_providers")():          # 运营商预设补主键/去重名
         _dump_config()
     try:
-        _h("_load_stickers")(force=True)   # 面板改完表情库/开关后立刻生效
+        from . import media as _media
+        _media._load_stickers(force=True)   # 面板改完表情库/开关后立刻生效
     except Exception:
         pass
 

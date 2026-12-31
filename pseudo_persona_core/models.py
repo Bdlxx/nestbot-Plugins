@@ -763,9 +763,10 @@ def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, men
             caller_name = f"{caller_nick}({user_id})" if caller_nick and user_id else (f"u{user_id}" if user_id else None)
 
             if images:
+                from . import media as _media
                 user_content = []
                 for img_url in images:
-                    img_base64 = _h("download_image_as_base64")(img_url)
+                    img_base64 = _media.download_image_as_base64(img_url)
                     if img_base64:
                         user_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_base64}"}})
                 # 发送者身份嵌入文本而非 name 字段

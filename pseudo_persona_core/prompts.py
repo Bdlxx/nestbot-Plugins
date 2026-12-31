@@ -10,6 +10,7 @@ import re
 
 from utils.config import get_config, get_bot_name
 
+from . import media as _media
 from . import memory as _memory
 from .state import _STATE
 
@@ -333,7 +334,7 @@ def _sticker_prompt():
     if not _STATE.CONFIG.get("sticker_enabled", True):
         return off
     maxn = int(_STATE.CONFIG.get("sticker_max_per_reply", 1) or 0)
-    tags = [t for t, v in (_h("_load_stickers")() or {}).items() if v]
+    tags = [t for t, v in (_media._load_stickers() or {}).items() if v]
     if maxn <= 0 or not tags:
         return off
     return (
@@ -347,7 +348,7 @@ def _sticker_prompt():
 
 def _voice_prompt():
     """语音能力的提示词片段：没装好 TTS 就给"无权限"旗标，绝不教模型输出没实现的语法"""
-    if not _h("_tts_available")():
+    if not _media._tts_available():
         return "\n[语音权限=假]（你当前发不了语音，不要输出 [语音](…) 语法。）"
     limit = int(_STATE.CONFIG.get("tts_max_chars", 40) or 40)
     return ("\n[语音权限=真]\n"
