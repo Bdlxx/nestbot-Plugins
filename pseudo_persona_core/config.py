@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""配置读写（A-1 阶段 3）：load_config / reload_config / save_config / _dump_config / 原子写。
+"""配置读写（A-1 阶段 3）+ 消息文案（阶段 6）：load_config / reload_config / save_config /
+_dump_config / 原子写 / _MESSAGES_FILE / _load_messages / msg / cmd。
 
-状态统一从 .state._STATE 读。`reload_config` 里调用的模型库规范化/表情库重载仍在其它模块，
-经 `bind(host_globals)` + `_h("name")` 注入。
+状态统一从 .state._STATE 读。`reload_config` / `save_config` 需要的模型库规范化在 .models（函数内延迟
+import 防环），表情库重载在 .media（同样延迟 import）。
 """
 import json
 import os
@@ -17,22 +18,6 @@ try:
 except Exception:
     def _pd_data_dir():
         return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
-
-_HOST = None
-
-
-def bind(host):
-    """顶层 pseudo_persona 在 import 期调用，传入 globals()。"""
-    global _HOST
-    _HOST = host
-
-
-def _h(name):
-    try:
-        return _HOST[name]
-    except Exception as e:
-        raise RuntimeError(f"config: 未注入的顶层 helper {name}") from e
-
 
 def _atomic_write_json(path, data):
     """原子写 JSON 且权限 0600（P1-12：含 API Key，不能被截断/同机他人读）。"""
@@ -121,11 +106,12 @@ def load_config():
 
 def reload_config():
     """Web 端保存配置后由主程序（SIGUSR1）通知调用，立即重新加载配置"""
+    from . import models as _models   # 函数内延迟 import：config ← models 顶层互不形成环
     _STATE._own_bot_cache = None          # 名单可能刚在配置里改过，重新探测
     load_config()
-    if _h("_ensure_models")():             # 面板若手改了配置，缺 models 时补迁移
+    if _models._ensure_models():           # 面板若手改了配置，缺 models 时补迁移
         _dump_config()
-    if _h("_ensure_providers")():          # 运营商预设补主键/去重名
+    if _models._ensure_providers():        # 运营商预设补主键/去重名
         _dump_config()
     try:
         from . import media as _media
@@ -142,6 +128,34 @@ def save_config():
     # 免得哪天调了代码默认值却被文件里的旧值压住（本轮就踩过 step 停在 0.15）
     _NO_SAVE = ("free_n", "window_sec", "step", "recover", "recover_sec",
                 "floor", "gap_base", "strip_peer_names")
-    _h("_unique_model_names")(_STATE.CONFIG.get("models") or [])
+    from . import models as _models
+    _models._unique_model_names(_STATE.CONFIG.get("models") or [])
     _out = {k: v for k, v in _STATE.CONFIG.items() if k != "persona" and k not in _NO_SAVE}
     _atomic_write_json(config_path, _out)
+
+
+# ============ 消息文本配置（与 persona_config.json 合并）============
+_MESSAGES_FILE = os.path.join(_pd_data_dir(), "persona_config.json")
+
+
+def _load_messages():
+    try:
+        if os.path.exists(_MESSAGES_FILE):
+            with open(_MESSAGES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            _STATE._MESSAGES = data.get("messages", {})
+    except Exception:
+        _STATE._MESSAGES = {}
+
+
+def msg(k, d=''):
+    return _STATE._MESSAGES.get(k, d)
+
+
+def cmd(k, d=None):
+    """从配置文件读指令关键词，和 msg 同样模式"""
+    try:
+        cmds = _STATE.CONFIG.get('commands', {})
+        return cmds.get(k) or d
+    except Exception:
+        return d

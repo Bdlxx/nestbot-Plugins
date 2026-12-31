@@ -2,7 +2,7 @@
 """表情包 / TTS 语音 / 分段发送 / 引用解析 / 图片下载（A-1 阶段 5）。
 
 状态统一从 .state._STATE 读；判图用 .models；配置落盘用 .config（`_atomic_write_json`）；
-仍留在顶层的会话键 `get_session_key` 经 `bind(host_globals)` + `_h("name")` 注入。
+会话键走 .session。
 """
 import base64
 import hashlib
@@ -21,6 +21,7 @@ import requests
 from utils.api import send_message, ws_send, ws_delete_msg, http_get
 
 from . import models as _models
+from . import session as _session
 from .config import _atomic_write_json
 from .state import _STATE
 
@@ -29,22 +30,6 @@ try:
 except Exception:
     def _pd_data_dir():
         return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
-
-_HOST = None
-
-
-def bind(host):
-    """顶层 pseudo_persona 在 import 期调用，传入 globals()。"""
-    global _HOST
-    _HOST = host
-
-
-def _h(name):
-    try:
-        return _HOST[name]
-    except Exception as e:
-        raise RuntimeError(f"media: 未注入的顶层 helper {name}") from e
-
 
 # ============ 表情包（本地库 → [表情:标签]，daemon 无关，纯插件内） ============
 _STICKER_DIR = os.path.join(_pd_data_dir(), "stickers")
@@ -963,7 +948,7 @@ def _quoted_content(event, limit=200):
     # ② 本地历史兜底（历史只存文本，拿不到图片 url）
     try:
         with _STATE._history_lock:
-            _hist_snap = list(_STATE.message_history.get(_h("get_session_key")(event)) or [])
+            _hist_snap = list(_STATE.message_history.get(_session.get_session_key(event)) or [])
         for rec in reversed(_hist_snap):
             if str(rec.get("msg_id") or "") == rid and rec.get("role") == "user":
                 return {"name": rec.get("sender_name") or "某人",

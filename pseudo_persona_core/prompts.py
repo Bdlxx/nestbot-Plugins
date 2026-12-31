@@ -1,33 +1,19 @@
 # -*- coding: utf-8 -*-
 """系统提示词组装（A-1 阶段 1）：build_system_prompt 与各提示块。
 
-纯拼装逻辑，不持有可变状态：配置/状态统一从 .state._STATE 读。
-少数仍留在顶层 pseudo_persona.py 的 helper（昵称/记忆/降频/表情/TTS/代币）通过
-`bind(host_globals)` 注入的顶层命名空间取用（`_h("name")`）；等后续阶段这些 helper
-搬进各自子模块后，再改为直接相对导入。
+纯拼装逻辑，不持有可变状态：配置/状态统一从 .state._STATE 读；记忆/昵称走 .memory，
+表情/TTS 走 .media，降频权重/护栏走 .policy，@ 名单走 .events，代币配额走 .favor。
 """
 import re
 
 from utils.config import get_config, get_bot_name
 
+from . import events as _events
+from . import favor as _favor
 from . import media as _media
 from . import memory as _memory
+from . import policy as _policy
 from .state import _STATE
-
-_HOST = None
-
-
-def bind(host):
-    """顶层 pseudo_persona 在 import 期调用，传入 globals()（后续定义的 helper 也会进这个 dict）。"""
-    global _HOST
-    _HOST = host
-
-
-def _h(name):
-    try:
-        return _HOST[name]
-    except Exception as e:
-        raise RuntimeError(f"prompts: 未注入的顶层 helper {name}") from e
 
 
 # ===== 系统补充指令（硬编码 · 不可通过 web 配置修改，保障行为规范不被覆盖/删除） =====
@@ -185,7 +171,7 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
     # 放在触发说明**之前**：触发/对象识别才是要压在最末、权重最高的东西，
     # 好感度这种东西不能抢它的位置（否则模型会为了记账而跑偏）。
     try:
-        _fav_w, _ = _h("_weight_for")(event, user_id) if event is not None else (1.0, 0)
+        _fav_w, _ = _policy._weight_for(event, user_id) if event is not None else (1.0, 0)
     except Exception:
         _fav_w = 1.0
     combined += _favor_block(event, user_id, nick, _fav_w)
@@ -287,7 +273,7 @@ def _trigger_block(trigger, current_name, mentions, prev_name=None):
     if not trigger:
         return ""
     name = (current_name or "对方").strip()
-    label = _h("_fmt_mentions")(mentions)
+    label = _events._fmt_mentions(mentions)
     prev_name = (prev_name or "").strip()
     if trigger == "random":
         who = (f"这条 @ 的是「{label}」，不是在叫你。" if label
@@ -367,9 +353,9 @@ def _favor_block(event, user_id, nick, weight=1.0):
     try:
         if user_id is None:
             return ""
-        if _h("_is_own_bot")(user_id):
+        if _policy._is_own_bot(user_id):
             return ""
-        wl = _h("_wordlib_module")()
+        wl = _favor._wordlib_module()
         if wl is None or not hasattr(wl, "favor_quota"):
             return ""
         if weight < 1.0:

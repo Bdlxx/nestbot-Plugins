@@ -2,7 +2,7 @@
 """历史与长期记忆（A-1 阶段 4）：消息历史/上下文预算、长期记忆、昵称缓存、记忆抽取。
 
 状态统一从 .state._STATE 读；模型调用走 .models；配置落盘走 .config（`_atomic_write_json`）；
-仍留在顶层的会话键 / 历史脏标记 / 会话运行时重置经 `bind(host_globals)` + `_h("name")` 注入。
+会话键 / 历史脏标记走 .session；清历史时重置伪人运行时状态走 .policy（函数内延迟 import 防环）。
 """
 import copy
 import json
@@ -12,6 +12,7 @@ import threading
 import time
 
 from . import models as _models
+from . import session as _session
 from .config import _atomic_write_json
 from .state import _STATE
 
@@ -20,22 +21,6 @@ try:
 except Exception:
     def _pd_data_dir():
         return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
-
-_HOST = None
-
-
-def bind(host):
-    """顶层 pseudo_persona 在 import 期调用，传入 globals()。"""
-    global _HOST
-    _HOST = host
-
-
-def _h(name):
-    try:
-        return _HOST[name]
-    except Exception as e:
-        raise RuntimeError(f"memory: 未注入的顶层 helper {name}") from e
-
 
 # ============ 昵称系统（带缓存）============
 USER_DATA_FILE = os.path.join(_pd_data_dir(), "user_data.json")
@@ -304,7 +289,7 @@ def get_nickname(user_id):
 
 
 def add_to_history(event, role, content, triggered=False, has_image=False, user_id=None):
-    key = _h("get_session_key")(event)
+    key = _session.get_session_key(event)
     if user_id is None:
         user_id = event.get("user_id", 0)
 
@@ -330,12 +315,12 @@ def add_to_history(event, role, content, triggered=False, has_image=False, user_
         max_hist = _STATE.CONFIG.get("max_history", 50)
         if len(_STATE.message_history[key]) > max_hist:
             _STATE.message_history[key] = _STATE.message_history[key][-max_hist:]
-        _h("_mark_history_dirty")()
+        _session._mark_history_dirty()
 
 
 def get_context_for_ai(event):
     with _STATE._history_lock:
-        key = _h("get_session_key")(event)
+        key = _session.get_session_key(event)
         history = _STATE.message_history.get(key, [])
         history_copy = list(history)
 
@@ -401,7 +386,7 @@ def get_context_for_ai(event):
 
 
 def clear_history(event=None, key=None):
-    key = key or (_h("get_session_key")(event) if event else None)
+    key = key or (_session.get_session_key(event) if event else None)
     with _STATE._history_lock:
         if key:
             if key in _STATE.message_history:
@@ -410,6 +395,7 @@ def clear_history(event=None, key=None):
             pass
         else:
             _STATE.message_history.clear()
-        _h("_mark_history_dirty")()
+        _session._mark_history_dirty()
     print("[AI对话] 历史已清除")
-    _h("_reset_session_runtime")(key)
+    from . import policy as _policy   # 延迟 import：policy → events → memory 顶层形成环
+    _policy._reset_session_runtime(key)

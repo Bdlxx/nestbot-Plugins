@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """模型库 / 模型调用 / 回退 / 用量计量与预算（A-1 阶段 3）。
 
-状态统一从 .state._STATE 读；配置落盘在 .config；搜索/提示词/通知等仍留在顶层或其它子模块的
-helper 经 `bind(host_globals)` + `_h("name")` 注入（阶段 4~6 搬完后可改直接相对导入）。
+状态统一从 .state._STATE 读；配置落盘在 .config；通知走 .notify。
+搜索（.search）、提示词（.prompts）、昵称（.memory）与 media 存在 import 环，统一在函数内延迟 import。
 """
 import contextvars
 import datetime
@@ -13,6 +13,7 @@ import time
 
 import requests
 
+from . import notify as _notify
 from .config import _chmod_private
 from .state import _STATE
 
@@ -21,22 +22,6 @@ try:
 except Exception:
     def _pd_data_dir():
         return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
-
-_HOST = None
-
-
-def bind(host):
-    """顶层 pseudo_persona 在 import 期调用，传入 globals()。"""
-    global _HOST
-    _HOST = host
-
-
-def _h(name):
-    try:
-        return _HOST[name]
-    except Exception as e:
-        raise RuntimeError(f"models: 未注入的顶层 helper {name}") from e
-
 
 _CURRENT_TRIGGER = contextvars.ContextVar("pseudo_trigger", default="")
 
@@ -370,7 +355,7 @@ def _notify_budget_exceeded():
         return
     _STATE._BUDGET_NOTIFY_AT[0] = now
     try:
-        _h("_notify_master")("今日 AI 用量已达上限（ai_daily_budget），已暂停自动触发；"
+        _notify._notify_master("今日 AI 用量已达上限（ai_daily_budget），已暂停自动触发；"
                        "主人发言仍可用，或在面板调高上限。")
     except Exception:
         pass
@@ -668,12 +653,13 @@ def _call_model(messages, *, need_vision=False, web_search=False, tools=None,
     tools 可为 True（注册表全部工具）或 schema 列表；web_search=True 走联网搜索路径。
     返回 (text, error)；全部失败返回 (None, last_error)。
     """
+    from . import search as _search   # 函数内延迟 import：search 顶层 import models，避免环
     targets = _targets(need_vision=need_vision)
     if max_targets is not None:
         targets = targets[:max(1, int(max_targets))]
     tool_schemas = None
     if tools is True:
-        tool_schemas = _h("_TOOLS").schemas()
+        tool_schemas = _search._TOOLS.schemas()
     elif isinstance(tools, (list, tuple)):
         tool_schemas = list(tools)
     last_error = None
@@ -685,11 +671,11 @@ def _call_model(messages, *, need_vision=False, web_search=False, tools=None,
         proto = (mc.get("protocol") or "openai").strip().lower()
         try:
             if web_search:
-                _text, _err = _h("_search_reply")(mc, api_key, messages, attempt,
+                _text, _err = _search._search_reply(mc, api_key, messages, attempt,
                                             temperature=temperature, max_tokens=max_tokens,
                                             timeout=timeout)
             elif tool_schemas:
-                _text, _err = _h("_tool_reply")(mc, api_key, messages, attempt,
+                _text, _err = _search._tool_reply(mc, api_key, messages, attempt,
                                           tool_schemas=tool_schemas,
                                           temperature=temperature, max_tokens=max_tokens,
                                           timeout=timeout)
@@ -720,6 +706,9 @@ def _call_model(messages, *, need_vision=False, web_search=False, tools=None,
 def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, mentions=None,
             prev_name=None, mode=None, web_search=False):
     """调用 AI API，带自动容错：上次成功的 → 当前模型 → 其余按模型库顺序（都失败返回 None）"""
+    from . import memory as _memory     # prompts/memory/search 都直接或间接触发 models 顶层 import，
+    from . import prompts as _prompts   # 放函数内延迟 import 避免环
+    from . import search as _search
     targets = _targets(need_vision=bool(images))
     # A-5：随机接话 / 续接窗口优先用低成本模型，失败仍按原回退链继续
     _cheap = str(_STATE.CONFIG.get("ai_cheap_model") or "").strip()
@@ -747,7 +736,7 @@ def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, men
             continue
 
         try:
-            system_prompt = _h("build_system_prompt")(user_id=user_id, event=event,
+            system_prompt = _prompts.build_system_prompt(user_id=user_id, event=event,
                                                 additional_user_ids=list(additional_ids),
                                                 context=context,
                                                 trigger=trigger, mentions=mentions,
@@ -756,7 +745,7 @@ def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, men
             messages.extend(context)
 
             # 当前发送者的昵称和QQ
-            caller_nick = _h("get_nickname")(user_id) if user_id else None
+            caller_nick = _memory.get_nickname(user_id) if user_id else None
             if not caller_nick and event:
                 sender = event.get("sender", {})
                 caller_nick = sender.get("card") or sender.get("nickname") or ""
@@ -788,7 +777,7 @@ def call_ai(prompt, context, images, user_id=None, event=None, trigger=None, men
 
             _proto = (model_config.get("protocol") or "openai").strip().lower()
             if web_search:
-                _text, _err = _h("_search_reply")(model_config, api_key, messages, attempt)
+                _text, _err = _search._search_reply(model_config, api_key, messages, attempt)
             else:
                 _text, _err = _plain_reply(model_config, api_key, messages, attempt, _proto)
             if _text is not None:

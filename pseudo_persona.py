@@ -8,12 +8,11 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.7.6"
+__plugin_version__ = "1.7.7"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]
 __required_capabilities__ = ["text", "image", "voice"] # 表情包仅 NapCat，官方单通道自动跳过
-
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -527,7 +526,6 @@ __config_schema__ = {
         "default": "看看你发了什么图~",
     },
 
-
     # ---------------- 语音（本地 TTS） ----------------
     "tts_enabled": {
         "type": "bool", "label": "启用语音", "group": "语音",
@@ -833,7 +831,6 @@ _trigger_block = _prompts._trigger_block
 _favor_block = _prompts._favor_block
 _sticker_prompt = _prompts._sticker_prompt
 _voice_prompt = _prompts._voice_prompt
-_prompts.bind(globals())      # 顶层 helper 后续定义也会进这个 globals dict，调用时再取
 
 # ===== A-1 阶段 2：自建搜索服务与工具循环拆到 pseudo_persona_core.search（顶层保留同名别名）=====
 try:
@@ -908,8 +905,6 @@ _dump_config = _config_mod._dump_config
 load_config = _config_mod.load_config
 reload_config = _config_mod.reload_config
 save_config = _config_mod.save_config
-_models_mod.bind(globals())
-_config_mod.bind(globals())
 
 # ===== A-1 阶段 4：历史/长期记忆/昵称拆到 pseudo_persona_core.memory =====
 try:
@@ -937,7 +932,6 @@ get_nickname = _memory_mod.get_nickname
 add_to_history = _memory_mod.add_to_history
 get_context_for_ai = _memory_mod.get_context_for_ai
 clear_history = _memory_mod.clear_history
-_memory_mod.bind(globals())
 
 # ===== A-1 阶段 5：表情/语音/分段发送/引用/图片下载拆到 pseudo_persona_core.media =====
 try:
@@ -987,231 +981,112 @@ _send_segments = _media_mod._send_segments
 _quoted_content = _media_mod._quoted_content
 _remember_own_msg = _media_mod._remember_own_msg
 download_image_as_base64 = _media_mod.download_image_as_base64
-_media_mod.bind(globals())
 
+# ===== A-1 阶段 6：通知/事件/好感度/会话/策略/指令拆到 pseudo_persona_core =====
 try:
-    from utils.paths import data_dir as _pd_data_dir
-except Exception:
-    def _pd_data_dir():
-        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# 接口形态（咸鱼 apii.xianyuw.cn/api/v1/doujin-ai-voice）：
-#   POST {text, voice[, model][, prompt]} → {code:202, data:{task_id, status:"pending"}}
-#   POST {task_id} → code 202 processing（带 progress）/ 200 completed（result.audio_url）/ code 500 failed
-# 限速约 10 次/分 → 这里主动放慢每次请求（_TTS_DOUJIN_MIN_GAP），避免把额度打爆。
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def _redact_secrets(text):
-    """P2-22：错误原文里可能带回显的 API Key / Bearer / Cookie，转发前脱敏。"""
-    s = str(text or "")
-    s = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-***", s)
-    s = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", r"\1***", s)
-    s = re.sub(r"(?i)((?:SESSDATA|sessionid|sid_tt|bili_jct|passport_mfa_token|api[_-]?key|access_token|secret)\s*[=:]\s*)[^;\s\"']+", r"\1***", s)
-    return s
-
-
-def _notify_master(text, key=""):
-    """把失败信息私聊转发主人（绝不发群里）；同一会话 5 分钟最多一条"""
-    if not _STATE.CONFIG.get("error_forward_to_master", True):
-        return
-    now = time.time()
-    with _STATE._fail_notice_lock:
-        if now - float(_STATE._fail_notice.get(key) or 0) < 300:
-            return
-        _STATE._fail_notice[key] = now
-    try:
-        from utils.config import get_master_qq
-        qqs = get_master_qq() or []
-        if not isinstance(qqs, (list, tuple, set)):
-            qqs = [qqs]
-        for qq in qqs:
-            try:
-                _uid = int(qq) if str(qq).isdigit() else str(qq)
-                send_message({"message_type": "private", "user_id": _uid},
-                             f"[AI对话] {_redact_secrets(text)}")
-            except Exception as e:
-                print(f"[AI对话] 转发主人失败: {e}")
-    except Exception:
-        pass
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    from .pseudo_persona_core import notify as _notify_mod
+    from .pseudo_persona_core import events as _events_mod
+    from .pseudo_persona_core import favor as _favor_mod
+    from .pseudo_persona_core import session as _session_mod
+    from .pseudo_persona_core import policy as _policy_mod
+    from .pseudo_persona_core import commands as _commands_mod
+except ImportError:
+    from pseudo_persona_core import notify as _notify_mod
+    from pseudo_persona_core import events as _events_mod
+    from pseudo_persona_core import favor as _favor_mod
+    from pseudo_persona_core import session as _session_mod
+    from pseudo_persona_core import policy as _policy_mod
+    from pseudo_persona_core import commands as _commands_mod
+_redact_secrets = _notify_mod._redact_secrets
+_notify_master = _notify_mod._notify_master
+is_master = _events_mod.is_master
+_admin_qqs = _events_mod._admin_qqs
+is_admin = _events_mod.is_admin
+is_privileged = _events_mod.is_privileged
+_fetch_group_admins = _events_mod._fetch_group_admins
+is_group_admin = _events_mod.is_group_admin
+_require_group_admin = _events_mod._require_group_admin
+_self_ids = _events_mod._self_ids
+is_at_me = _events_mod.is_at_me
+_reply_is_from_bot = _events_mod._reply_is_from_bot
+_kick_reply_owner_lookup = _events_mod._kick_reply_owner_lookup
+_is_reply_to_me = _events_mod._is_reply_to_me
+is_reply_to_me = _events_mod.is_reply_to_me
+extract_text = _events_mod.extract_text
+extract_images = _events_mod.extract_images
+extract_mentions = _events_mod.extract_mentions
+_fmt_mentions = _events_mod._fmt_mentions
+_text_with_mentions = _events_mod._text_with_mentions
+_MEMBER_NAME_TTL = _events_mod._MEMBER_NAME_TTL
+_resolve_person_name = _events_mod._resolve_person_name
+_remember_speaker = _events_mod._remember_speaker
+_previous_speaker = _events_mod._previous_speaker
+split_msg = _events_mod.split_msg
+_build_at_segments = _events_mod._build_at_segments
+_gid_key = _events_mod._gid_key
+_FAVOR_TAG_RE = _favor_mod._FAVOR_TAG_RE
+_FAVOR_OLD_RE = _favor_mod._FAVOR_OLD_RE
+_wordlib_module = _favor_mod._wordlib_module
+_extract_favor = _favor_mod._extract_favor
+_apply_favor = _favor_mod._apply_favor
+_HISTORY_FILE = _session_mod._HISTORY_FILE
+_load_history_file = _session_mod._load_history_file
+_write_history_snapshot = _session_mod._write_history_snapshot
+_save_history_file = _session_mod._save_history_file
+_mark_history_dirty = _session_mod._mark_history_dirty
+_history_writer_loop = _session_mod._history_writer_loop
+_atexit_flush_history = _session_mod._atexit_flush_history
+get_session_key = _session_mod.get_session_key
+_session_worker_loop = _session_mod._session_worker_loop
+_ensure_session_worker = _session_mod._ensure_session_worker
+_enqueue_session_item = _session_mod._enqueue_session_item
+_own_bot_qqs = _policy_mod._own_bot_qqs
+_is_own_bot = _policy_mod._is_own_bot
+_LAST_REPLY_MAX = _policy_mod._LAST_REPLY_MAX
+_mark_replied = _policy_mod._mark_replied
+_is_followup = _policy_mod._is_followup
+_PRUNE_INTERVAL = _policy_mod._PRUNE_INTERVAL
+_throttle_params = _policy_mod._throttle_params
+_window_count = _policy_mod._window_count
+_note_trigger = _policy_mod._note_trigger
+_weight_for = _policy_mod._weight_for
+_reply_gap_required = _policy_mod._reply_gap_required
+_last_reply_of = _policy_mod._last_reply_of
+_strip_peer_names = _policy_mod._strip_peer_names
+_bump_acc = _policy_mod._bump_acc
+_refund_acc = _policy_mod._refund_acc
+_consume_acc_refund = _policy_mod._consume_acc_refund
+_reset_acc = _policy_mod._reset_acc
+_prune_runtime_state = _policy_mod._prune_runtime_state
+_reset_session_runtime = _policy_mod._reset_session_runtime
+_CMD_WH_FIXED = _policy_mod._CMD_WH_FIXED
+_cmd_wh_files = _policy_mod._cmd_wh_files
+_cmd_wh_words = _policy_mod._cmd_wh_words
+_is_command_whitelisted = _policy_mod._is_command_whitelisted
+_cmd_enable = _commands_mod._cmd_enable
+_cmd_disable = _commands_mod._cmd_disable
+_model_list_lines = _commands_mod._model_list_lines
+_cmd_model_list = _commands_mod._cmd_model_list
+_cmd_switch_model = _commands_mod._cmd_switch_model
+_chat_mode_for = _commands_mod._chat_mode_for
+_set_chat_mode = _commands_mod._set_chat_mode
+_cmd_mode_pseudo = _commands_mod._cmd_mode_pseudo
+_cmd_mode_normal = _commands_mod._cmd_mode_normal
+_cmd_set_mode = _commands_mod._cmd_set_mode
+_cmd_current_model = _commands_mod._cmd_current_model
+_cmd_clear_history = _commands_mod._cmd_clear_history
+_cmd_clear_all = _commands_mod._cmd_clear_all
+_cmd_remember = _commands_mod._cmd_remember
+_cmd_forget = _commands_mod._cmd_forget
+_cmd_my_memory = _commands_mod._cmd_my_memory
+_MESSAGES_FILE = _config_mod._MESSAGES_FILE
+_load_messages = _config_mod._load_messages
+msg = _config_mod.msg
+cmd = _config_mod.cmd
 
 # ============ 消息文本配置（与 persona_config.json 合并）============
-_MESSAGES_FILE = os.path.join(_pd_data_dir(), "persona_config.json")
 
-def _load_messages():
-    try:
-        if os.path.exists(_MESSAGES_FILE):
-            with open(_MESSAGES_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            _STATE._MESSAGES = data.get("messages", {})
-    except Exception:
-        _STATE._MESSAGES = {}
 _load_messages()
-
-def msg(k, d=''):
-    return _STATE._MESSAGES.get(k, d)
-
-def cmd(k, d=None):
-    """从配置文件读指令关键词，和 msg 同样模式"""
-    try:
-        cmds = _STATE.CONFIG.get('commands', {})
-        return cmds.get(k) or d
-    except Exception:
-        return d
-
-# ============ 配置区域 ============
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 load_config()
 if _ensure_models():                # 首次启动：把旧的 glm/gemini 两槽位迁成模型库
@@ -1220,779 +1095,19 @@ if _ensure_providers():             # 运营商预设：补 id / 名称去重
     _dump_config()
 _unique_model_names(_STATE.CONFIG.get("models") or [])   # 补齐 id / 显示名去重（手写 JSON 也能用）
 
-
-
-
-
-
 # 启动后台清理线程
 _STATE._health_thread = threading.Thread(target=_health_check_loop, daemon=True)
 _STATE._health_thread.start()
 
-# 分群独立记忆（带线程锁）
-_HISTORY_FILE = os.path.join(_pd_data_dir(), "ai_history.json")
-
-
-def _load_history_file():
-    try:
-        with open(_HISTORY_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return {str(k): v for k, v in data.items() if isinstance(v, list)}
-    except Exception:
-        pass
-    return {}
-
-
-
-
-def _write_history_snapshot(snapshot):
-    try:
-        _atomic_write_json(_HISTORY_FILE, snapshot)
-    except Exception as e:
-        print(f"[AI对话] 保存历史失败: {e}")
-
-
-def _save_history_file():
-    """立即把当前 message_history 落盘（显式刷盘/测试/退出时用）。"""
-    with _STATE._history_lock:
-        snapshot = copy.deepcopy(_STATE.message_history)
-    _write_history_snapshot(snapshot)
-
-
-def _mark_history_dirty():
-    _STATE._HISTORY_FLUSH_EVT.set()
-
-
-def _history_writer_loop():
-    """去抖 + 后台写：add_to_history 不再在收线程/锁内整份 dump（S1-2）。"""
-    while not _STATE._PLUGIN_STOP.is_set():
-        if not _STATE._HISTORY_FLUSH_EVT.wait(0.5):
-            continue
-        if _STATE._PLUGIN_STOP.is_set():
-            break
-        time.sleep(0.25)
-        if _STATE._PLUGIN_STOP.is_set():
-            break
-        with _STATE._history_lock:
-            snapshot = copy.deepcopy(_STATE.message_history)
-            _STATE._HISTORY_FLUSH_EVT.clear()
-        _write_history_snapshot(snapshot)
-
-
 _STATE.message_history = _load_history_file()
 _STATE._history_writer = threading.Thread(target=_history_writer_loop, name="pseudo-history-writer", daemon=True)
 _STATE._history_writer.start()
-_THIS_MODULE = _sys.modules.get(__name__)
-
-
-def _atexit_flush_history():
-    """只有当前仍是本账号在册的模块才落盘；重载后的旧回调必须空操作。"""
-    if _THIS_MODULE is None or _sys.modules.get(__name__) is not _THIS_MODULE:
-        return
-    _save_history_file()
-
+_session_mod.bind_module(__name__, _sys.modules.get(__name__))
 
 atexit.register(_atexit_flush_history)
 
-# 每会话处理锁，防止同一会话并发回复错乱
-def get_session_key(event):
-    msg_type = event.get("message_type")
-    if msg_type == "group":
-        return f"group_{event.get('group_id')}"
-    return f"private_{event.get('user_id')}"
-
-def is_master(event):
-    """检查是否是主人：ID 一律按字符串比较（纯官方 openid 不能 int）。"""
-    user_id = str(event.get("user_id", "") or "").strip()
-    master_list = get_config("MASTER_QQ", [])
-    if not isinstance(master_list, list):
-        master_list = [master_list]
-    master_ids = {str(m).strip() for m in master_list if str(m).strip()}
-    return user_id in master_ids
-
-
-def _admin_qqs():
-    """全插件通用的管理员（面板「设置」→ 管理员 QQ → config.json 的 ADMIN_QQ）"""
-    try:
-        raw = get_config("ADMIN_QQ", []) or []
-    except Exception:
-        raw = []
-    if not isinstance(raw, (list, tuple, set)):
-        raw = [raw]
-    return {str(x).strip() for x in raw if str(x).strip()}
-
-
-def is_admin(event):
-    return str(event.get("user_id", "")).strip() in _admin_qqs()
-
-
-def is_privileged(event):
-    """主人或管理员（伪人插件没有主人专属指令）"""
-    return is_master(event) or is_admin(event)
-
-
-
-
-def _fetch_group_admins(gid):
-    """后台拉群成员列表写缓存（收线程不联网）。"""
-    try:
-        data = http_get("get_group_member_list", {"group_id": gid}) or {}
-        members = data.get("data") or [] if data.get("status") == "ok" else []
-        _STATE._GROUP_ADMIN_CACHE[gid] = (time.time(), members)
-        if len(_STATE._GROUP_ADMIN_CACHE) > 200:
-            for _k in list(_STATE._GROUP_ADMIN_CACHE)[:100]:
-                _STATE._GROUP_ADMIN_CACHE.pop(_k, None)
-    except Exception:
-        pass
-    finally:
-        with _STATE._GROUP_ADMIN_LOCK:
-            _STATE._GROUP_ADMIN_FETCHING.discard(gid)
-
-
-def is_group_admin(event):
-    """本群群主/管理员也算有权限（NapCat 成员列表，缓存 60 秒）。
-
-    收线程不联网——缓存过期就用旧值并后台刷新（没缓存时先 False，刷新完下一条生效）。
-    """
-    if is_privileged(event):
-        return True
-    if event.get("message_type") != "group":
-        return False
-    gid = str(event.get("group_id") or "")
-    uid = str(event.get("user_id") or "")
-    if not gid or not uid:
-        return False
-    now = time.time()
-    hit = _STATE._GROUP_ADMIN_CACHE.get(gid)
-    if (not hit) or now - hit[0] > 60:
-        with _STATE._GROUP_ADMIN_LOCK:
-            if gid not in _STATE._GROUP_ADMIN_FETCHING:
-                _STATE._GROUP_ADMIN_FETCHING.add(gid)
-                try:
-                    threading.Thread(target=_fetch_group_admins, args=(gid,), daemon=True,
-                                     name="pseudo-admin").start()
-                except Exception:
-                    _STATE._GROUP_ADMIN_FETCHING.discard(gid)
-        if not hit:
-            return False
-    for m in (hit[1] or []):
-        if str(m.get("user_id") or "") == uid:
-            return str(m.get("role") or "") in ("owner", "admin")
-    return False
-
-def _require_group_admin(event) -> bool:
-    if is_group_admin(event):
-        return True
-    send_message(event, "只有主人、管理员或本群群主/管理员可以操作这个开关。")
-    return True
-
-
-
-
-def _self_ids(event=None):
-    """本账号在双接入下的全部自家 ID：NapCat QQ + 官方群内 QQ + 事件 self_id。"""
-    ids = set()
-    for v in ((event or {}).get("self_id"),
-              get_config("BOT_QQ", ""),
-              get_config("QQ_AUTOBIND_SELF_QQ", "")):
-        s = str(v or "").strip()
-        if s:
-            ids.add(s)
-    return ids
-
-
-def is_at_me(event):
-    """@ 命中本账号任意一个自家 ID 即算触发（双接入下官方号与 NapCat 号都认）。"""
-    own = _self_ids(event)
-    for seg in event.get("message", []):
-        if isinstance(seg, dict) and seg.get("type") == "at":
-            data = seg.get("data") or {}
-            v = str(data.get("qq") or data.get("user_id") or data.get("id") or "").strip()
-            if v and v in own:
-                return True
-    return False
-
-
-
-
-
-
-
-
-
-
-
-def _reply_is_from_bot(mid, own_ids, timeout=3):
-    """问 NapCat：这条被回复的消息是不是本账号自家号码发的（**收线程不联网**）。
-
-    命中缓存直接返回；没缓存 → 起后台线程去查并缓存，本次先当 False（下一条生效）。
-    为什么要问：`_own_msg_ids` 只活在内存里 —— 进程重启后清空，而群友往往回复的
-    是重启前那条消息。
-    """
-    ids = ({str(own_ids)} if isinstance(own_ids, (str, int))
-           else {str(x).strip() for x in (own_ids or []) if str(x).strip()})
-    key = str(mid)
-    with _STATE._reply_owner_lock:
-        if key in _STATE._reply_owner_cache:
-            return _STATE._reply_owner_cache[key]
-    _kick_reply_owner_lookup(key, ",".join(sorted(ids)), timeout)
-    return False
-
-
-def _kick_reply_owner_lookup(key, own_ids_csv, timeout=3):
-    with _STATE._reply_owner_lock:
-        if key in _STATE._reply_owner_cache or key in _STATE._reply_owner_pending:
-            return
-        _STATE._reply_owner_pending.add(key)
-    own_ids = {x for x in str(own_ids_csv or "").split(",") if x}
-
-    def _run():
-        try:
-            r = http_get("get_msg", {"message_id": key}) or {}
-            d = r.get("data") or {} if r.get("status") == "ok" else {}
-            if not d:
-                return                     # 查不到（消息太旧/被删）：不缓存
-            uid = str((d.get("sender") or {}).get("user_id") or "")
-            ok = bool(uid) and uid in own_ids
-            with _STATE._reply_owner_lock:
-                _STATE._reply_owner_cache[key] = ok
-            if ok:
-                print(f"[AI对话] 被回复的消息 {key} 是机器人自己发的（已向 NapCat 核对）")
-        except Exception:
-            pass
-        finally:
-            with _STATE._reply_owner_lock:
-                _STATE._reply_owner_pending.discard(key)
-
-    threading.Thread(target=_run, daemon=True, name="pseudo-reply-owner").start()
-
-def _is_reply_to_me(event):
-    """消息是不是**回复机器人自己的消息**。
-
-    判定顺序：① 本进程发过的 id（O(1)）→ ② 问 NapCat 那条消息的发送者是否在自家 ID 集合。
-    自家 ID = _self_ids(event)（NapCat QQ + 官方群内 QQ + 事件 self_id），双接入都认。
-    旧实现只要看到 reply 段就 True —— 别人回复别人也算，伪人模式下会乱插话；
-    但另一种反向失效也踩过（2026-11-01）：实例 main.py 缺 echo 分发 → 自己发过的 id
-    一条都没记住 → 「被回复触发」永远不成立，群友回复机器人等于石沉大海。
-    """
-    own = _self_ids(event)
-    with _STATE._own_msg_lock:
-        known = tuple(_STATE._own_msg_ids.keys())
-    for seg in event.get("message", []):
-        if seg.get("type") != "reply":
-            continue
-        mid = str((seg.get("data") or {}).get("id") or "")
-        if not mid:
-            continue
-        if mid in known:
-            return True
-        if _reply_is_from_bot(mid, own):
-            return True
-    return False
-
-
-def is_reply_to_me(event):
-    """兼容旧名：宽松版（有 reply 段就算），仅用于"这条消息与该机器人相关"的记录判断"""
-    for seg in event.get("message", []):
-        if seg.get("type") == "reply":
-            return True
-    return False
-
-def extract_text(event):
-    texts = []
-    for seg in event.get("message", []):
-        if seg.get("type") == "text":
-            texts.append(seg.get("data", {}).get("text", ""))
-    return "".join(texts).strip()
-
-def extract_images(event):
-    images = []
-    for seg in event.get("message", []):
-        if seg.get("type") == "image":
-            url = seg.get("data", {}).get("url", "")
-            if url:
-                images.append(url)
-    return images
-
-
-def extract_mentions(event):
-    """本条消息 @ 了谁（**排除机器人自己**）：[(qq, 名字)]。
-
-    为什么必须单独取出来：`extract_text` 只拼 text 段，at 段整段被丢掉 ——
-    「@Claude 还不睡啊」到模型那里只剩「还不睡啊」，于是它以为这话是在问自己。
-    随机接话时这个坑最明显：谁都没叫它，它却抢着回答别人之间的对话，认错对象。
-    名字优先用 at 段自带的 name（NapCat 一般会给），没有就留空，落地时再解析。
-    """
-    bot_qq = str(event.get("self_id", get_config("BOT_QQ", "")))
-    out = []
-    for seg in (event.get("message") or []):
-        if seg.get("type") != "at":
-            continue
-        data = seg.get("data") or {}
-        qq = str(data.get("qq") or "").strip()
-        if not qq or qq == bot_qq:
-            continue
-        if qq in (q for q, _ in out):
-            continue
-        out.append((qq, str(data.get("name") or "").strip()))
-    return out
-
-
-def _fmt_mentions(mentions):
-    """[(qq, 名字)] -> "Claude(3072662368)、Α(2840771765)"；没解析出名字就只写 QQ 号"""
-    parts = []
-    for qq, name in (mentions or []):
-        qq = str(qq or "").strip()
-        if not qq:
-            continue
-        name = (name or "").strip()
-        parts.append(f"{name}({qq})" if name else qq)
-    return "、".join(parts)
-
-
-def _text_with_mentions(text, mentions):
-    """把「@ 了谁」写进正文 —— 历史记录与模型提示都要看得见这句是说给谁的。
-    没有 @ 别人时原样返回（绝大多数消息走这条路，行为与改动前一致）。"""
-    label = _fmt_mentions(mentions)
-    if not label:
-        return text
-    return f"（@了 {label}）{text}" if text else f"（@了 {label}）"
-
-
-_MEMBER_NAME_TTL = 1800
-
-
-def _resolve_person_name(qq, event=None):
-    """给一个 QQ 找可用称呼：wordlib 自设昵称 → 群名片/昵称 → 陌生人昵称 → u<qq> 兜底。
-
-    只在 AI worker 线程里调用（可能发一次 NapCat 查询），失败一律返回 "u<qq>"，绝不抛。
-    """
-    qq = str(qq or "").strip()
-    if not qq:
-        return ""
-    try:
-        nick = get_nickname(qq)                     # data/user_data.json（wordlib 的昵称）
-        if nick:
-            return nick
-    except Exception:
-        pass
-    gid = str((event or {}).get("group_id") or "")
-    key = (gid, qq)
-    now = time.time()
-    with _STATE._member_name_lock:
-        cached = _STATE._member_name_cache.get(key)
-        if cached and now - cached[1] < _MEMBER_NAME_TTL:
-            return cached[0]
-    name = ""
-    try:
-        from utils.api import http_get
-        if gid:
-            d = (http_get("get_group_member_info",
-                          {"group_id": gid, "user_id": str(qq)}) or {}).get("data") or {}
-            name = (d.get("card") or d.get("nickname") or "").strip()
-        if not name:
-            d = (http_get("get_stranger_info", {"user_id": str(qq)}) or {}).get("data") or {}
-            name = (d.get("nickname") or d.get("nick") or "").strip()
-    except Exception:
-        name = ""
-    with _STATE._member_name_lock:
-        _STATE._member_name_cache[key] = (name, now)
-        if len(_STATE._member_name_cache) > 500:
-            for _k in list(_STATE._member_name_cache)[:250]:
-                _STATE._member_name_cache.pop(_k, None)
-    return name
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def _remember_speaker(event):
-    """记下「这句是谁说的」（不记内容、不进 AI 上下文、不落盘）。
-
-    为什么需要：群聊的消息默认只有"触发了机器人的"才进历史，别人之间的对话留不下，
-    于是「上一条是谁说的」查不到 —— 而这恰恰是没有 @ 时判断对话对象最靠谱的线索。
-    """
-    try:
-        if event.get("message_type") != "group":
-            return
-        uid = str(event.get("user_id") or "")
-        if not uid:
-            return
-        sender = event.get("sender") or {}
-        name = (sender.get("card") or sender.get("nickname") or "").strip()
-        key = get_session_key(event)
-        with _STATE._recent_speakers_lock:
-            buf = _STATE._recent_speakers.get(key)
-            if buf is None:
-                import collections
-                buf = collections.deque(maxlen=8)
-                _STATE._recent_speakers[key] = buf
-            buf.append((uid, name, time.time()))
-    except Exception:
-        pass
-
-
-def _previous_speaker(event, current_uid, window=120):
-    """这条消息之前最后一条**别人**的消息是谁说的：返回 (qq, 名字) 或 None。
-
-    线上 21:01 的真实一例：Α 说「好无聊」，紧接着 Claude 说「无聊就去睡嘛」——
-    这句是 Claude 在回 Α，机器人却当成在跟自己说，回了「才不无聊呢」。
-    """
-    try:
-        key = get_session_key(event)
-        with _STATE._recent_speakers_lock:
-            buf = list(_STATE._recent_speakers.get(key) or [])
-        now = time.time()
-        cur = str(current_uid or "")
-        for uid, name, ts in reversed(buf):
-            if uid == cur:
-                continue
-            if now - float(ts) > window:
-                return None
-            return uid, name
-        return None
-    except Exception:
-        return None
-
-
-
-
-
-
-
-# 官方 generativelanguage.googleapis.com 不是 OpenAI 兼容：
-#   地址 .../v1beta/models/<model>:generateContent，鉴权 x-goog-api-key
-#   body  {"contents":[{role,parts:[{text}|{inlineData}]}], "systemInstruction":..., "generationConfig":{...}}
-#   回包 candidates[0].content.parts[*].text（被拦看 promptFeedback.blockReason）
-# 中转（allgpt 等）虽然也能走 OpenAI 格式，但“官方直连”必须走原生协议，故单独实现。
-
-
-
-
-
-
-
-
-# 不同运营商支持的档位不同，这里统一换算成各自协议能认的参数：
-#   Google Gemini（原生）：thinkingConfig.thinkingBudget（0=真关闭）
-#   智谱 GLM：reasoning_effort=low/high/max —— **不支持关闭**，"关闭"会降级成最低档
-#   DeepSeek：reasoning_effort=low/high/max，关闭用 "none"（实测不产生思考 token）
-#   其它 OpenAI 兼容（中转/自建）：原样传 reasoning_effort，关闭用 "none"
-
-
-
-
-# 统一由 SearchService 调本机 SearXNG JSON API（缓存 / 去重 / 摘要截断 / 格式化）：
-#   - OpenAI 兼容模型：经 ToolRegistry 的 web_search function 工具调用自建服务；
-#   - Gemini 原生 / 不支持工具的模型：本地预取检索后注入上下文再普通调用。
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def split_msg(text):
-    # 清理不可见字符（移除所有 Zero-Width / 控制字符，保留可见文本）
-    text = re.sub(r'[​-‏ - ⁠-⁤﻿­͏؜ᅟᅠ឴឵᠎ -   　ﾠ]', '', text)
-    text = text.strip().strip('|').strip()
-    if not text:
-        return ["唔..."]
-
-    if _STATE.CONFIG["split_count"] <= 0:
-        return [text]
-
-    # 仅按 |#|#| 分段，超限时丢弃末尾多余分段（避免强行拼接破坏语义）
-    if "|#|#|" in text:
-        parts = [p.strip() for p in text.split("|#|#|") if p.strip()]
-        if len(parts) > _STATE.CONFIG["split_count"]:
-            parts = parts[:_STATE.CONFIG["split_count"]]
-        return parts
-    return [text]
-
-def _build_at_segments(text):
-    """将文本中的 [@数字] 转换为 OneBot @ 消息段，其余保持文本"""
-    segments = []
-    last = 0
-    for m in re.finditer(r'\[@(\d+)\]', text):
-        if m.start() > last:
-            segments.append({"type": "text", "data": {"text": text[last:m.start()]}})
-        segments.append({"type": "at", "data": {"qq": int(m.group(1))}})
-        last = m.end()
-    if last < len(text):
-        segments.append({"type": "text", "data": {"text": text[last:]}})
-    return segments
-
-
 # ============ 指令注册表（集中定义，一眼可读）============
 registry = CommandRegistry("AI对话")
-
-
-def _cmd_enable(event, raw, kw):
-    if not is_group_admin(event):
-        return _require_group_admin(event)
-    if event.get("message_type") == "group":
-        _pt_set(event.get("group_id"), "pseudo", True)
-        send_message(event, "AI 对话已在本群开启")
-    else:
-        _STATE.CONFIG["enabled"] = True
-        save_config()
-        send_message(event, "AI 对话已开启")
-    return True
-
-
-def _cmd_disable(event, raw, kw):
-    if not is_group_admin(event):
-        return _require_group_admin(event)
-    if event.get("message_type") == "group":
-        gid = str(event.get("group_id"))
-        _pt_set(gid, "pseudo", False)
-        gm = dict(_STATE.CONFIG.get("group_chat_modes") or {})
-        if str(gm.get(gid) or "").strip().lower() == "pseudo":
-            gm[gid] = "normal"
-            _STATE.CONFIG["group_chat_modes"] = gm
-            save_config()
-        send_message(event, "AI 对话已在本群关闭")
-    else:
-        _STATE.CONFIG["enabled"] = False
-        save_config()
-        send_message(event, "AI 对话已关闭")
-    return True
-
-
-def _model_list_lines():
-    """模型列表的数据（图片与文字兜底共用）"""
-    models = _models(include_disabled=True)
-    cur = _STATE.CONFIG.get("current_model")
-    rows = []
-    for m in models:
-        if cur is None and m["enabled"] and not any(r["cur"] for r in rows):
-            cur = m["id"]           # 当前值失效时的展示回落
-        tags = []
-        if m["id"] == cur:
-            tags.append("当前")
-        tags.append("识图" if m["vision"] else "纯文本")
-        if not m["enabled"]:
-            tags.append("已关闭")
-        rows.append({"name": m["name"], "model": m["model"], "tags": tags,
-                     "cur": m["id"] == cur, "on": m["enabled"]})
-    return rows
-
-
-def _cmd_model_list(event, raw, kw):
-    """模型列表：渲染成图片（渲染失败退纯文本）"""
-    rows = _model_list_lines()
-    if not rows:
-        send_message(event, "模型库里还没有模型，去面板「插件配置 → AI 对话 → 模型管理」添加。")
-        return True
-    cur = next((r["name"] for r in rows if r["cur"]), "未设置")
-    subtitle = f"{len(rows)} 个模型 · 当前 {cur}"
-    try:
-        import utils.model_card as _mc
-        path = _mc.render_model_list(rows, subtitle)
-        with open(path, "rb") as fp:
-            b64 = base64.b64encode(fp.read()).decode()
-        send_message(event, [{"type": "image", "data": {"file": "base64://" + b64}}])
-        return True
-    except Exception as e:
-        print(f"[AI对话] 模型列表渲染失败，回退文字: {e}")
-    lines = ["📋 模型列表"]
-    for r in rows:
-        lines.append(("▶ " if r["cur"] else "· ") + r["name"]
-                     + f"（{r['model']}）" + ("｜" + "/".join(r["tags"]) if r["tags"] else ""))
-    send_message(event, "\n".join(lines))
-    return True
-
-
-def _cmd_switch_model(event, raw, kw):
-    """切换模型 <显示名>"""
-    arg = (raw or "")[len(kw):].strip()
-    models = _models()
-    if not models:
-        send_message(event, "模型库是空的，先去面板添加模型。")
-        return True
-    if not arg:
-        names = " / ".join(m["name"] for m in models)
-        send_message(event, f"用法：切换模型 <显示名>\n可用：{names}")
-        return True
-    target = next((m for m in models if m["name"] == arg), None)
-    if target is None:
-        target = next((m for m in models if m["name"].lower() == arg.lower()), None)
-    if target is None:
-        names = " / ".join(m["name"] for m in models)
-        send_message(event, f"没有叫「{arg}」的模型。可用：{names}")
-        return True
-    _STATE.CONFIG["current_model"] = target["id"]
-    save_config()
-    with _STATE._model_lock:
-        _STATE._active_model = None
-    msg_tpl = msg("switch_model", "已切换到 {model}")
-    send_message(event, msg_tpl.format(model=target["name"], id=target["model"]))
-    return True
-
-
-def _gid_key(event):
-    gid = event.get("group_id")
-    return "" if gid is None else str(gid)
-
-
-def _chat_mode_for(event):
-    """本会话实际生效的对话模式：群设置（需本群 AI 开关开）→ 全局 chat_mode → normal"""
-    if event.get("message_type") == "group":
-        gm = _STATE.CONFIG.get("group_chat_modes") or {}
-        gid = _gid_key(event)
-        v = str(gm.get(gid) or "").strip().lower()
-        if v in ("normal", "pseudo") and (v != "pseudo" or _pt_enabled(gid, "pseudo")):
-            return v
-    return (_STATE.CONFIG.get("chat_mode") or "normal").strip().lower()
-
-
-def _set_chat_mode(event, mode):
-    """群聊里改本群；私聊里改全局默认。返回作用范围（"本群"/"全局"）"""
-    mode = "pseudo" if str(mode).lower() == "pseudo" else "normal"
-    if event.get("message_type") == "group":
-        gm = dict(_STATE.CONFIG.get("group_chat_modes") or {})
-        gm[_gid_key(event)] = mode
-        _STATE.CONFIG["group_chat_modes"] = gm
-        save_config()
-        return "本群"
-    _STATE.CONFIG["chat_mode"] = mode
-    save_config()
-    return "全局"
-
-def _cmd_mode_pseudo(event, raw, kw):
-    """开启伪人模式（群聊=本群，私聊=全局）"""
-    if not is_group_admin(event):
-        return _require_group_admin(event)
-    scope = _set_chat_mode(event, "pseudo")
-    send_message(event, msg("mode_on", "已开启伪人模式：被 @、叫名字、被回复、随机接话都会回") + f"（{scope}）")
-    return True
-
-
-def _cmd_mode_normal(event, raw, kw):
-    """关闭伪人模式（群聊=本群，私聊=全局）"""
-    if not is_group_admin(event):
-        return _require_group_admin(event)
-    scope = _set_chat_mode(event, "normal")
-    send_message(event, msg("mode_off", "已切回普通模式：只认 @ 和叫名字") + f"（{scope}）")
-    return True
-
-
-def _cmd_set_mode(event, raw, kw):
-
-    """切换模式 普通 / 切换模式 伪人"""
-    arg = (raw or "")[len(kw):].strip().lower()
-    if not arg:
-        send_message(event, f"当前模式：{_chat_mode_for(event)}。用法：切换模式 普通 / 切换模式 伪人")
-        return True
-    if arg in ("普通", "normal", "ai", "对话"):
-        mode = "normal"
-    elif arg in ("伪人", "pseudo", "装人"):
-        mode = "pseudo"
-    else:
-        send_message(event, "用法：切换模式 普通 / 切换模式 伪人")
-        return True
-    scope = _set_chat_mode(event, mode)
-    tip = "（只认 @ 与唤醒词）" if mode == "normal" else "（+被回复+随机接话+续接）"
-    send_message(event, f"已切换到{'普通' if mode == 'normal' else '伪人'}模式{tip}（{scope}）")
-    return True
-
-def _cmd_current_model(event, raw, kw):
-    m = _current_model()
-    if not m:
-        send_message(event, "模型库是空的，先去面板添加模型。")
-        return True
-    others = [x["name"] for x in _models() if x["id"] != m["id"]]
-    tip = f"（备选：{'/'.join(others)}）" if others else ""
-    send_message(event, msg("current_model", "当前模型: {model}").format(
-        model=f"{m['name']} · {m['model']}{tip}"))
-    return True
-
-
-def _cmd_clear_history(event, raw, kw):
-    clear_history(event)
-    send_message(event, msg("history_cleared", "已清除当前会话历史"))
-    return True
-
-
-def _cmd_clear_all(event, raw, kw):
-    clear_history()
-    send_message(event, msg("all_history_cleared", "已清除所有历史"))
-    return True
-
-
-def _cmd_remember(event, raw, kw):
-    content = (raw or "")[len(kw):].strip(" ：:，,")
-    if not content:
-        send_message(event, "用法：记住 <内容>，例如：记住 我喜欢猫")
-        return True
-    remember_fact(event.get("user_id"), content, kind="fact",
-                  scope=_memory_scope(event), source="command")
-    send_message(event, "记住了：" + content[:80])
-    return True
-
-
-def _cmd_forget(event, raw, kw):
-    content = (raw or "")[len(kw):].strip(" ：:，,")
-    n = forget_user_memories(event.get("user_id"), content)
-    if n:
-        send_message(event, f"已忘记 {n} 条记忆。")
-    else:
-        send_message(event, "没有找到匹配的记忆。")
-    return True
-
-
-def _cmd_my_memory(event, raw, kw):
-    entries = get_user_memories(event.get("user_id"), scope=_memory_scope(event))
-    if not entries:
-        send_message(event, "我还没有记住关于你的事情。")
-        return True
-    lines = [f"关于你的记忆（{len(entries)} 条）："]
-    for e in entries[-15:]:
-        lines.append("· " + e["text"])
-    send_message(event, "\n".join(lines))
-    return True
-
 
 # 注册指令：名称 / 触发词 / 描述 / 处理函数 / 权限 / 匹配方式
 registry.register("开启伪人（模式）", [cmd("mode_on", "开启伪人模式")], "把对话模式切到伪人模式（@/唤醒词/被回复/随机接话都会回）", _cmd_mode_pseudo, master_only=False)
@@ -2012,532 +1127,6 @@ registry.register("清除所有历史", [cmd("clear_all", "清除所有历史"),
 # 同步指令中文名到配置（Web 面板展示可读指令名）
 _STATE.CONFIG.setdefault("command_labels", {}).update(registry.labels())
 save_config()
-
-
-# ============ 护栏：本部署内 bot 之间不互相回话 ============
-# 两个 bot 的伪人插件都会回复**任何私聊**，互发私聊就会无限回话、持续烧 AI 配额
-# （2026-09-28 实测踩过：每 12 秒 4 条，一直不停）。名单取并集，任一命中即忽略：
-#   1) persona_config.json 的 `ignore_private_from`（显式 QQ 名单，可选）
-#   2) 同级实例目录里的 BOT_QQ（自动发现，新增账号自动生效）
-# 任何异常都 fail-open（当作空集），绝不影响正常私聊。
-
-
-def _own_bot_qqs():
-    if _STATE._own_bot_cache is not None:
-        return _STATE._own_bot_cache
-    qqs = set()
-    try:
-        for v in (_STATE.CONFIG.get("ignore_private_from") or []):
-            if v:
-                qqs.add(str(v))
-    except Exception:
-        pass
-    try:
-        try:
-            from utils.account import all_accounts
-            for _a in all_accounts():
-                if getattr(_a, "qq", ""):
-                    qqs.add(str(_a.qq))
-        except Exception:
-            pass
-    except Exception:
-        pass
-    _STATE._own_bot_cache = qqs
-    _log('info', '护栏名单（本部署 bot QQ，私聊将被忽略）: %s' % (sorted(qqs) or '空'))
-    return qqs
-
-
-def _is_own_bot(user_id):
-    """私聊发送者是不是本部署的某个 bot 自己（防 bot 互通回环）"""
-    try:
-        return str(user_id) in _own_bot_qqs()
-    except Exception:
-        return False
-
-
-_LAST_REPLY_MAX = 3
-
-
-def _mark_replied(event, user_id):
-    """记下"刚回过谁"（保留最近 3 人），续接窗口靠它"""
-    try:
-        key = get_session_key(event)
-        uid = str(user_id)
-        ts = time.time()
-        with _STATE._last_reply_lock:
-            rec = [(u, t) for u, t in _STATE._last_reply.get(key, []) if u != uid]
-            rec.insert(0, (uid, ts))
-            _STATE._last_reply[key] = rec[:_LAST_REPLY_MAX]
-    except Exception:
-        pass
-
-
-def _is_followup(event):
-    """续接窗口：最近回复过的这个人还在窗口内 → 这条也回（不用 @/叫名字）"""
-    if event.get("message_type") != "group":
-        return False
-    window = float(_STATE.CONFIG.get("followup_window_sec", 120) or 0)
-    if window <= 0:
-        return False
-    try:
-        key = get_session_key(event)
-        uid = str(event.get("user_id"))
-        now = time.time()
-        with _STATE._last_reply_lock:
-            rec = list(_STATE._last_reply.get(key, []))
-        if not rec:
-            return False
-        return any(u == uid and now - float(ts) <= window for u, ts in rec)
-    except Exception:
-        return False
-
-
-
-
-_PRUNE_INTERVAL = 60.0
-
-
-# ============ 自适应降频（滑动窗口 + 自增自减权重）============
-# 为什么要它：伪人模式下 AI 之间会「@/叫名字/被回复」互相踢（线上实测一段 26 回合）。
-# 这里给每个「会话 + 人」维护一个**可自定义步长的浮点权重**：
-#   · 窗口内触发次数超过 free_n → 每次再触发就 w -= step（默认 0.03，可改到 0.001 级别）
-#   · 他的节奏缓下来（窗口内次数回落到 free_n 以内）→ 每次触发 w += recover
-#   · 长时间不说话 → 每 recover_sec 秒自动 w += recover
-# 权重夹在 [floor, 1.0]；主人下限抬高到 max(floor, 0.5)，仍受降频约束。
-# 为什么不再用「1 - step×(n-free_n)」那种一次算到位的式子：那等于每多一次触发就一次性掉
-# 好几分（0.85→0.70→0.55），降得太狠、也不可细调；增量式每次只动一个小浮点，平滑得多。
-
-
-def _throttle_params():
-    """(free_n, window_sec, step, floor, gap_base, recover, recover_sec)"""
-    try:
-        free_n = int(_STATE.CONFIG.get("free_n", 6) or 0)
-        window = float(_STATE.CONFIG.get("window_sec", 300) or 300)
-        step = float(_STATE.CONFIG.get("step", 0.03) or 0.03)
-        floor = float(_STATE.CONFIG.get("floor", 0.2) or 0.0)
-        gap_base = float(_STATE.CONFIG.get("gap_base", 20) or 0)
-        recover = float(_STATE.CONFIG.get("recover", 0.02) or 0.02)
-        recover_sec = float(_STATE.CONFIG.get("recover_sec", 60) or 60)
-    except Exception:
-        free_n, window, step, floor, gap_base, recover, recover_sec = 6, 300.0, 0.03, 0.2, 20.0, 0.02, 60.0
-    return (max(0, free_n), max(30.0, window),
-            min(0.5, max(0.001, step)), min(1.0, max(0.0, floor)),
-            max(0.0, gap_base),
-            min(0.5, max(0.001, recover)), max(5.0, recover_sec))
-
-
-def _window_count(key, user_id, window, now=None):
-    now = now or time.time()
-    with _STATE._recent_triggers_lock:
-        arr = list((_STATE._recent_triggers.get(key) or {}).get(str(user_id)) or [])
-    return sum(1 for t in arr if now - t <= window)
-
-
-def _note_trigger(event, user_id):
-    """记一次触发，并**自减/自增**权重。返回 (当前权重, 窗口内触发次数)。"""
-    try:
-        key = get_session_key(event)
-        now = time.time()
-        free_n, window, step, floor, _gap, recover, recover_sec = _throttle_params()
-        with _STATE._recent_triggers_lock:
-            d = _STATE._recent_triggers.setdefault(key, {})
-            arr = d.setdefault(str(user_id), [])
-            arr.append(now)
-            cut = now - max(window * 2, 600)
-            while arr and arr[0] < cut:
-                arr.pop(0)
-            if len(arr) > 500:
-                del arr[:-250]
-            n = sum(1 for t in arr if now - t <= window)
-            wd = _STATE._weights.setdefault(key, {})
-            cur = wd.get(str(user_id))
-            w = float(cur[0]) if cur else 1.0
-            last = float(cur[1]) if cur else now
-            # 长时间没触发：每 recover_sec 秒自动回升一点
-            if recover_sec > 0 and now - last >= recover_sec:
-                w = min(1.0, w + recover * int((now - last) // recover_sec))
-            # 这次触发本身：超阈值就自减，回到阈值内就自增
-            if n > free_n:
-                w = max(floor, w - step)
-            else:
-                w = min(1.0, w + recover)
-            _eff_floor = max(floor, 0.5) if is_master(event) else floor
-            w = max(_eff_floor, min(1.0, w))
-            wd[str(user_id)] = [w, now]
-            return w, n
-    except Exception:
-        return 1.0, 0
-
-
-def _weight_for(event, user_id):
-    """只读当前权重（会先按"多久没触发"补上时间回升；主人下限 0.5，仍受降频约束）。"""
-    try:
-        free_n, window, _step, floor, _gap, recover, recover_sec = _throttle_params()
-        key = get_session_key(event)
-        now = time.time()
-        n = _window_count(key, user_id, window, now)
-        with _STATE._recent_triggers_lock:
-            cur = (_STATE._weights.get(key) or {}).get(str(user_id))
-            w = float(cur[0]) if cur else 1.0
-            last = float(cur[1]) if cur else now
-            if recover_sec > 0 and now - last >= recover_sec:
-                w = min(1.0, w + recover * int((now - last) // recover_sec))
-                _STATE._weights.setdefault(key, {})[str(user_id)] = [w, now]
-        _eff_floor = max(floor, 0.5) if is_master(event) else floor
-        return max(_eff_floor, min(1.0, w)), n
-    except Exception:
-        return 1.0, 0
-
-
-def _reply_gap_required(weight):
-    """已降频时两次回复至少要隔多久：gap_base ÷ 权重（权重越低越慢）"""
-    _, _, _, _, gap_base, _, _ = _throttle_params()
-    if gap_base <= 0 or weight >= 1.0:
-        return 0.0
-    return gap_base / max(0.05, weight)
-
-
-def _last_reply_of(event, user_id=None):
-    """上一次回这个人（或本会话最近一次）的时间戳，没有就 None"""
-    try:
-        with _STATE._last_reply_lock:
-            rec = _STATE._last_reply.get(get_session_key(event)) or []
-        if user_id is not None:
-            for u, t in rec:
-                if u == str(user_id):
-                    return float(t)
-            return None
-        return float(rec[0][1]) if rec else None
-    except Exception:
-        return None
-
-
-def _strip_peer_names(text, event):
-    """降频时把回复里的「别人名字 / @别人」去掉。
-
-    AI 互踢主要靠「艾特」和「叫名字」唤醒对方（线上实测：我方 403 条里有 42 条直接喊 Claude 名字）。
-    只在降频状态调用，正常聊天照常点名。
-    """
-    if not text or not bool(_STATE.CONFIG.get("strip_peer_names", True)):
-        return text
-    try:
-        bot_name = (_STATE.CONFIG.get("bot_name") or get_bot_name() or "").strip()
-        masters = set()
-        raw_masters = get_config("MASTER_QQ", []) or []
-        if not isinstance(raw_masters, (list, tuple, set)):
-            raw_masters = [raw_masters]
-        masters = {str(m).strip() for m in raw_masters}
-        with _STATE._recent_speakers_lock:
-            buf = list(_STATE._recent_speakers.get(get_session_key(event)) or [])
-        names = {str(n).strip() for uid, n, _ts in buf
-                 if n and str(n).strip() and str(uid) not in masters}
-    except Exception:
-        return text
-    for n in names:
-        if not n or n == bot_name or len(n) < 2:
-            continue
-        text = re.sub(r"[（(]\s*@?" + re.escape(n) + r"\s*[）)]", "", text)   # (@Claude) / （Claude）
-        text = re.sub(r"@\s*" + re.escape(n), "", text)                          # @Claude
-        text = text.replace(n, "")                                               # 直呼名字
-    return re.sub(r"\s{2,}", " ", text).strip()
-
-# ============ 好感度：AI 自己判断加不加，这里只给配额 + 兜底削平 ============
-# 取分标记：`[代币：QQ号，+N]`（对模型只说"代币"，不提"好感度"，避免它把记账和感情绑定）
-#   兼容：[好感：QQ,+N] / [QQ,+N] / 裸的 `QQ,+N`（须自成一段）/ 旧式 [好感:+2]（无 QQ）
-_FAVOR_TAG_RE = re.compile(
-    r"[\[【(]\s*(?:好感(?:度)?|代币)?\s*[:：]?\s*(\d{5,12})\s*[,，]\s*([+-]?\d{1,2})\s*[\]】)]"
-    r"|(?:^|[\s|])(\d{5,12})\s*[,，]\s*([+-]?\d{1,2})(?=$|[\s|])"
-    r"|[\[【(]\s*(?:好感(?:度)?|代币)\s*[:：]?\s*([+-]?\d{1,2})\s*[\]】)]",
-    re.MULTILINE)
-_FAVOR_OLD_RE = re.compile(r"[\[【（(]\s*好感(?:度)?\s*[:：]?\s*([+-]?\d{1,2})\s*[\]】）)]")
-
-
-def _wordlib_module():
-    """拿到同进程里的 wordlib 模块（它负责好感度落盘与上限）"""
-    try:
-        import sys as _sys
-        return _sys.modules.get("wordlib") or _sys.modules.get("plugins.wordlib")
-    except Exception:
-        return None
-
-
-
-
-def _extract_favor(text):
-    """抽出取分标记并删掉。返回 (干净文本, [(qq, 分数)])；旧写法 [好感:+N] 的 qq 为 None。"""
-    if not text:
-        return text, []
-    try:
-        out = []
-        clean = text
-        for m in _FAVOR_TAG_RE.finditer(text):
-            if m.group(5) is not None:            # 旧写法 [好感:+2]：没有 QQ
-                qq, n = None, int(m.group(5))
-            elif m.group(1) is not None:          # [好感：QQ，+N]
-                qq, n = m.group(1), int(m.group(2))
-            else:                                  # 裸的 QQ,+N
-                qq, n = m.group(3), int(m.group(4))
-            if n > 0:
-                out.append((qq, n))
-        if not out:
-            return text, []
-        clean = _FAVOR_TAG_RE.sub("", text)
-        clean = re.sub(r"[ \t]+\n", "\n", clean)
-        clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
-        return clean, out
-    except Exception:
-        return text, []
-
-
-def _apply_favor(event, user_id, delta):
-    """落实好感度加分（wordlib 会再按单次/每日上限削一次）"""
-    if not delta or user_id is None:
-        return 0
-    try:
-        if _is_own_bot(user_id):
-            return 0
-        # 主人也照常能拿好感度（只是不会被当成刷分），所以这里不豁免主人
-        wl = _wordlib_module()
-        if wl is None or not hasattr(wl, "award_favor"):
-            return 0
-        added = wl.award_favor(user_id, delta, reason="AI判断")
-        if added:
-            print(f"[AI对话] 好感度 +{added}（AI 申请 {delta}）：{user_id}")
-        # 没加成（配额已满 / 被单次上限削成 0）属正常兜底，不刷日志
-        return added
-    except Exception as e:
-        print(f"[AI对话] 好感度处理失败: {e}")
-        return 0
-
-def _bump_acc(event):
-    """每条真人消息累加一个随机浮点；累计到阈值就返回 True 并归零（相当于"攒够了，插一句"）。
-
-    咸鱼的做法：每条消息生成一个 random（0~1 浮点）存进记录，累加（.sum）到 1 就发言并重新累积。
-    """
-    if not _STATE.CONFIG.get("random_reply_probability", True):   # 开关关掉就完全不累积
-        return False
-    thr = float(_STATE.CONFIG.get("random_reply_acc_threshold", 1.0) or 1.0)
-    gain_max = float(_STATE.CONFIG.get("random_reply_acc_max", 0.1) or 0.1)
-    if thr <= 0 or gain_max <= 0:
-        return False
-    key = get_session_key(event)
-    now = time.time()
-    _prune_runtime_state(now)
-    gain = random.uniform(0, gain_max)
-    with _STATE._acc_lock:
-        if now - _STATE._acc_ts.get(key, now) > 3600:
-            cur = 0.0                    # 超过 1 小时没消息：重新累积，避免深夜被白天攒的值突然插话
-        else:
-            cur = float(_STATE._acc.get(key, 0.0))
-        cur += gain
-        if cur < thr:
-            _STATE._acc[key] = cur
-            _STATE._acc_ts[key] = now
-            return False
-        _STATE._acc[key] = 0.0               # 触发后归零，重新累积
-        _STATE._acc_ts[key] = now
-        _STATE._acc_refund[key] = min(thr * 0.95, max(0.0, cur - thr))
-        return True
-
-
-def _refund_acc(event):
-    """随机接话命中却被降频跳过：把累积值退还，下一轮不用从 0 重攒。"""
-    try:
-        with _STATE._acc_lock:
-            val = _STATE._acc_refund.pop(get_session_key(event), None)
-            if val is not None:
-                _STATE._acc[get_session_key(event)] = val
-    except Exception:
-        pass
-
-
-def _consume_acc_refund(event):
-    """随机接话真的进入回复队列：丢掉退款快照。"""
-    try:
-        with _STATE._acc_lock:
-            _STATE._acc_refund.pop(get_session_key(event), None)
-    except Exception:
-        pass
-
-
-def _reset_acc(event):
-    try:
-        with _STATE._acc_lock:
-            key = get_session_key(event)
-            _STATE._acc[key] = 0.0
-            _STATE._acc_ts[key] = time.time()
-            _STATE._acc_refund.pop(key, None)
-    except Exception:
-        pass
-
-
-def _prune_runtime_state(now=None, force=False):
-    """清理伪人运行时过期会话（累积/续接/降频），避免内存字典无界增长。"""
-    now = now or time.time()
-    if not force and now - _STATE._LAST_PRUNE[0] < _PRUNE_INTERVAL:
-        return
-    _STATE._LAST_PRUNE[0] = now
-    try:
-        with _STATE._acc_lock:
-            for k, ts in list(_STATE._acc_ts.items()):
-                if now - float(ts) > 3600:
-                    _STATE._acc.pop(k, None)
-                    _STATE._acc_ts.pop(k, None)
-                    _STATE._acc_refund.pop(k, None)
-            if len(_STATE._acc) > 2000:
-                for k in list(_STATE._acc)[:len(_STATE._acc) - 1000]:
-                    _STATE._acc.pop(k, None)
-                    _STATE._acc_ts.pop(k, None)
-                    _STATE._acc_refund.pop(k, None)
-        with _STATE._last_reply_lock:
-            for k, rec in list(_STATE._last_reply.items()):
-                kept = [(u, t) for u, t in rec if now - float(t) <= 3600]
-                if kept:
-                    _STATE._last_reply[k] = kept
-                else:
-                    _STATE._last_reply.pop(k, None)
-        with _STATE._recent_triggers_lock:
-            for k, wd in list(_STATE._weights.items()):
-                if all(now - float(v[1]) > 7200 for v in wd.values()):
-                    _STATE._weights.pop(k, None)
-            for k, td in list(_STATE._recent_triggers.items()):
-                alive = {u: [t for t in arr if now - float(t) <= 7200]
-                         for u, arr in td.items()}
-                alive = {u: arr for u, arr in alive.items() if arr}
-                if alive:
-                    _STATE._recent_triggers[k] = alive
-                else:
-                    _STATE._recent_triggers.pop(k, None)
-    except Exception as e:
-        print(f"[AI对话] 伪人状态清理失败: {e}")
-
-
-def _reset_session_runtime(key=None):
-    """清历史时同步归零伪人累积/续接/降频状态，并丢弃该会话排队中的旧触发。"""
-    try:
-        with _STATE._acc_lock:
-            if key:
-                _STATE._acc.pop(key, None)
-                _STATE._acc_ts.pop(key, None)
-                _STATE._acc_refund.pop(key, None)
-            else:
-                _STATE._acc.clear()
-                _STATE._acc_ts.clear()
-                _STATE._acc_refund.clear()
-        with _STATE._last_reply_lock:
-            if key:
-                _STATE._last_reply.pop(key, None)
-            else:
-                _STATE._last_reply.clear()
-        with _STATE._recent_triggers_lock:
-            if key:
-                _STATE._recent_triggers.pop(key, None)
-                _STATE._weights.pop(key, None)
-            else:
-                _STATE._recent_triggers.clear()
-                _STATE._weights.clear()
-        import queue as _queue
-        with _STATE._session_workers_lock:
-            recs = [_STATE._session_workers.get(key)] if key else list(_STATE._session_workers.values())
-            for rec in recs:
-                if not rec:
-                    continue
-                q = rec["q"]
-                while True:
-                    try:
-                        q.get_nowait()
-                    except _queue.Empty:
-                        break
-    except Exception as e:
-        print(f"[AI对话] 重置伪人状态失败: {e}")
-
-
-# ============ 指令白名单：命令类消息不交给 AI ============
-# 别家插件里写死的指令（不读配置）
-_CMD_WH_FIXED = {
-    # 视频解析
-    "开启视频解析", "关闭视频解析", "B站登录", "b站登录", "看视频", "清理视频缓存",
-    # JM
-    "jm", "jm详情", "jm更新", "开启jm下载", "关闭jm下载",
-    # 结婚（marry_config.json 的 commands 常为空，取的是插件内默认值）
-    "开启结婚", "关闭结婚", "设置结婚概率", "设置离婚CD",
-    "娶群友", "嫁群友", "娶", "嫁", "闹离婚", "我的对象",
-    # 状态 / 绑定
-    "#状态", "绑定群号", "绑定QQ", "我的ID",
-    # 本插件自己的指令（正常会被更早的 registry.dispatch 吃掉，这里兜底）
-    "开启AI对话", "关闭AI对话", "开启伪人模式", "关闭伪人模式",
-    "切换模式", "切换模型", "模型列表", "模型", "查看模型", "当前模型",
-    "清历史", "清空历史", "记住", "忘记", "查看我的记忆", "我的记忆",
-}
-
-
-def _cmd_wh_files():
-    import os
-    from utils.paths import data_dir as _dd, instance_dir as _id
-    return [os.path.join(_dd(), f) for f in
-            ("wordlib_config.json", "marry_config.json", "jm_downloader_config.json")], \
-           os.path.join(_id(), "config.json")
-
-
-def _cmd_wh_words():
-    """从各插件配置实时拼白名单（缓存按文件 mtime 失效）。"""
-    import os
-    import json
-    data_files, cfg_file = _cmd_wh_files()
-    key = []
-    for f in data_files + [cfg_file]:
-        try:
-            st = os.stat(f)
-            key.append((f, st.st_mtime_ns, st.st_size))
-        except OSError:
-            key.append((f, 0, 0))
-    key = tuple(key)
-    if _STATE._CMD_WH_CACHE["key"] == key:
-        return _STATE._CMD_WH_CACHE["words"]
-    words = set(_CMD_WH_FIXED)
-    for f in data_files:
-        try:
-            with open(f, encoding="utf-8") as fh:
-                cmds = (json.load(fh) or {}).get("commands") or {}
-        except Exception:
-            continue
-        if isinstance(cmds, dict):
-            for v in cmds.values():
-                if isinstance(v, str) and v.strip():
-                    words.add(v.strip())
-    try:
-        with open(cfg_file, encoding="utf-8") as fh:
-            cfg = json.load(fh) or {}
-        st = str(cfg.get("STATUS_COMMAND") or "").strip()
-        if st:
-            words.add(st)
-    except Exception:
-        pass
-    # 面板里手动追加的
-    extra = _STATE.CONFIG.get("command_whitelist") or []
-    if isinstance(extra, str):
-        extra = [x for x in extra.replace("，", ",").split(",") if x.strip()]
-    if isinstance(extra, (list, tuple, set)):
-        for v in extra:
-            if isinstance(v, str) and v.strip():
-                words.add(v.strip())
-    words = frozenset(words)
-    _STATE._CMD_WH_CACHE.update(key=key, words=words)
-    return words
-
-
-def _is_command_whitelisted(text):
-    t = (text or "").strip().lstrip("/")
-    if not t:
-        return False
-    for w in _cmd_wh_words():
-        if not w:
-            continue
-        if t == w or t.startswith(w + " ") or t.startswith(w + "：") \
-                or t.startswith(w + "@") or t.startswith(w + "/"):
-            return True
-    return False
-
 
 def handle(event):
     """插件入口"""
@@ -2711,90 +1300,6 @@ def handle(event):
                           (event, text, clean_text, images, user_id, has_image, trigger_kind, mentions))
     return True
 
-# ============ 会话级 AI 后台队列（不阻塞主消息循环） ============
-
-
-def _session_worker_loop(session_key, rec):
-    """同会话串行处理；空闲超时自动退出并清理 _session_workers（S1-3）。"""
-    import queue as _queue
-    q = rec["q"]
-    while True:
-        if rec.get("closing") or _STATE._PLUGIN_STOP.is_set():
-            break
-        try:
-            idle = max(1, int(_STATE.CONFIG.get("session_idle_sec", 300) or 300))
-        except Exception:
-            idle = 300
-        try:
-            item = q.get(timeout=idle)
-        except _queue.Empty:
-            with _STATE._session_workers_lock:
-                if _STATE._session_workers.get(session_key) is rec and q.empty():
-                    _STATE._session_workers.pop(session_key, None)
-                    return
-            continue
-        if item is None:
-            break
-        rec["last_active"] = time.time()
-        try:
-            _process_ai_item(*item)
-        except Exception:
-            import traceback
-            traceback.print_exc()
-    with _STATE._session_workers_lock:
-        if _STATE._session_workers.get(session_key) is rec:
-            _STATE._session_workers.pop(session_key, None)
-
-
-def _ensure_session_worker(session_key):
-    """同会话(FIFO)单 worker：AI 调用在后台线程串行处理，
-    主消息循环不再被同步请求阻塞；连续多条消息按到达顺序处理。"""
-    with _STATE._session_workers_lock:
-        if session_key in _STATE._session_workers:
-            rec = _STATE._session_workers[session_key]
-            if rec.get("t") is not None and rec["t"].is_alive():
-                return rec
-        import queue as _queue
-        try:
-            maxsize = max(1, int(_STATE.CONFIG.get("session_queue_max", 8) or 8))
-        except Exception:
-            maxsize = 8
-        q = _queue.Queue(maxsize=maxsize)
-        rec = {"q": q, "t": None, "last_active": time.time()}
-        t = threading.Thread(target=_session_worker_loop, args=(session_key, rec),
-                             daemon=True, name=f"pseudo-{session_key[:20]}")
-        rec["t"] = t
-        _STATE._session_workers[session_key] = rec
-        t.start()
-        return rec
-
-
-def _enqueue_session_item(session_key, item):
-    """有界入队：满了丢最旧的一条并记录（S1-3：模型慢时不无限堆积）。"""
-    import queue as _queue
-    with _STATE._session_workers_lock:
-        rec = _ensure_session_worker(session_key)
-        q = rec["q"]
-        dropped = False
-        try:
-            q.put_nowait(item)
-        except _queue.Full:
-            try:
-                q.get_nowait()          # 丢最旧，保留最新触发
-                dropped = True
-            except _queue.Empty:
-                pass
-            try:
-                q.put_nowait(item)
-            except _queue.Full:
-                print(f"[AI对话] 会话队列已满，丢弃新消息: {session_key}")
-                return False
-        rec["last_active"] = time.time()
-        if dropped:
-            print(f"[AI对话] 会话队列已满，丢弃最旧排队消息: {session_key}")
-        return True
-
-
 def _process_ai_item(event, text, clean_text, images, user_id, has_image,
                      trigger_kind="", mentions=None):
     """worker 内串行处理一条触发消息：取上下文(不含本条) → 记历史 → AI → 回复
@@ -2967,7 +1472,6 @@ def _process_ai_item(event, text, clean_text, images, user_id, has_image,
         import traceback
         traceback.print_exc()
 
-
 def get_stats():
     _cur = _current_model()
     stats = {"model": (_cur.get("name") if _cur else None)
@@ -2983,7 +1487,6 @@ def get_stats():
     stats["usage_today"] = _usage_read_today()
     stats["usage_budget"] = int(_STATE.CONFIG.get("ai_daily_budget", 0) or 0)
     return stats
-
 
 def _on_unload():
     """plugin_loader 卸载钩子（S1-1/重载）：先停旧 writer，再最终刷盘并注销 atexit。"""
@@ -3020,5 +1523,7 @@ def _on_unload():
     except Exception:
         pass
 
+# ===== A-1 阶段 6 装配：会话 worker 通过 getter 延迟取当前 `_process_ai_item`（测试/重载可替换）=====
+_session_mod.set_processor(lambda: _process_ai_item)
 
 __all__ = ["handle", "clear_history", "get_stats"]
