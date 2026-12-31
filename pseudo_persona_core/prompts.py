@@ -10,6 +10,7 @@ import re
 
 from utils.config import get_config, get_bot_name
 
+from . import memory as _memory
 from .state import _STATE
 
 _HOST = None
@@ -159,15 +160,15 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
     user_ids = [user_id]
     if additional_user_ids:
         user_ids.extend(additional_user_ids)
-    memory_context = _h("build_memory_context")(
-        user_ids, scope=_h("_memory_scope")(event) if event else "global")
+    memory_context = _memory.build_memory_context(
+        user_ids, scope=_memory._memory_scope(event) if event else "global")
     if memory_context:
         combined += "\n\n[长期记忆]\n" + memory_context
 
     # ===== 参与者名单 + 称呼规则（治"叫错人/瞎编名字"）=====
     # 名字来源只有两处：上下文每行的「名字(QQ): 」前缀、以及 [nick]（= 当前发言者）。
     # 模型要称呼"别人"时，原来的指令会让它用 [nick]（当前发言者）→ 必然叫错。
-    nick = _h("get_nickname")(user_id) if user_id else None
+    nick = _memory.get_nickname(user_id) if user_id else None
     if not nick and event:
         sender = event.get("sender", {})
         nick = sender.get("card") or sender.get("nickname") or ""
@@ -250,7 +251,7 @@ def _participants_block(context, current_uid, current_name, extra_people=None, t
             line += "（主人）"
         if qq in mentioned:
             line += "（本条消息 @ 的是这个人）"
-        custom = _h("get_nickname")(qq)
+        custom = _memory.get_nickname(qq)
         if custom and name and custom != name:
             line += f"（他自设的昵称：{custom}）"
         lines.append(line)
