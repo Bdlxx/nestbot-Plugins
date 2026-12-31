@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import re
 import sys
 import threading
 
@@ -61,32 +62,13 @@ def _is_windows() -> bool:
 
 
 def _napcat_cache_root() -> str:
-    """NapCat 图片缓存的「宿主机目录」。
+    """NapCat 图片缓存的「宿主机目录」（P2-14：统一由 utils.paths.napcat_cache_host 解析）。
 
-    解析顺序（既保证 Linux 线上行为一字不变，也保证 Windows 落在对的地方）：
-      1. 账号 config.json 的 NAPCAT_CACHE_HOST —— 显式配置，也是兼容层
-         astercore/compat/paths.py 用的同一个键，单一事实来源
-      2. Linux + Docker 时代的老规则（/root/napcat/cache/images 等），
-         但**仅在不跑 Windows 且该目录真实存在时**才采用（线上现状）
-      3. ~/napcat/cache/images —— Windows 原生 NapCat 的默认目录，
-         也是框架启动时会自动建好的目录
-
-    为什么必须区分：Windows 上 "/root/napcat/..." 会被当成本盘根目录，
-    os.makedirs 照样成功，文件实际落在 C:\\root\\napcat\\...；而发送时
-    host_to_container() 会把它映射成 /app/cache/images/...，兼容层再映射成
-    %USERPROFILE%\\napcat\\cache\\images\\... —— 两边不是同一个目录，
-    于是「解析成功、下载成功、就是发不出去」。
+    显式 NAPCAT_CACHE_HOST → 按当前账号 QQ 探测 <root>/accounts/<QQ>/napcat/cache/images
+    与旧布局 → ~/napcat/cache/images；Windows 绝不采用 /root/...（会落到 C:\\root\\...）。
     """
-    from utils.config import get_config
-    explicit = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
-    if explicit:
-        return explicit
-    qq = str(get_config("BOT_QQ", 0))
-    legacy = "/root/napcat/cache/images" if qq == "740979632" else (
-        "/root/napcat2/cache/images" if qq == "2551736206" else "")
-    if legacy and not _is_windows() and os.path.isdir(legacy):
-        return legacy
-    return os.path.join(os.path.expanduser("~"), "napcat", "cache", "images")
+    from utils.paths import napcat_cache_host
+    return napcat_cache_host()
 
 
 def get_cache_dir():
@@ -99,12 +81,9 @@ def get_cache_dir():
 def host_to_container(path: str) -> str:
     """宿主机路径 → NapCat 容器内路径
 
-    先按**本实例解析出的**缓存目录映射一次（NAPCAT_CACHE_HOST 优先）。
-    老实例映射结果与下面写死的两条完全一致（依星 /root/napcat、羽笙 /root/napcat2），
-    但新实例（如 /root/napcat3）**不能**再加一条写死分支 —— 否则解析核心写盘的
-    宿主机目录与发给 NapCat 的容器路径对不上，表现就是「解析成功、下载成功、
-    就是发不出去」（与 Windows 那次同一个坑）。Windows 原生 NapCat 无容器，
-    仍走老逻辑（返回本机路径）。
+    先按**本实例解析出的**缓存目录映射一次（NAPCAT_CACHE_HOST 优先），
+    再用通用规则匹配任意 `/napcat*/cache/images/...`（不写死具体 QQ 或序号）；
+    Windows 原生 NapCat 无容器，仍返回本机路径。
     """
     if not _is_windows():
         try:
@@ -113,12 +92,9 @@ def host_to_container(path: str) -> str:
                 return "/app/cache/images" + path[len(root):]
         except Exception:
             pass
-    for host_root, container_root in (
-        ("/root/napcat2/cache/images", "/app/cache/images"),
-        ("/root/napcat/cache/images", "/app/cache/images"),
-    ):
-        if path.startswith(host_root):
-            return path.replace(host_root, container_root, 1)
+        m = re.search(r"(/napcat[^/]*/cache/images)(/.*)?$", path)
+        if m:
+            return "/app/cache/images" + (m.group(2) or "")
     return path
 
 

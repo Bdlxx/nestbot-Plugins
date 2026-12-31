@@ -864,31 +864,22 @@ def _napcat_shared_candidates():
       · Windows 原生 NapCat：没有容器，NapCat 读的就是本机路径 —— 两种路径
         **必须相同**。发 /app/cache/images/… 给它等于给它一个不存在的路径。
     """
-    qq = str(get_config("BOT_QQ", 0))
+    from utils.paths import napcat_cache_host
     local = os.path.expanduser("~/napcat/cache/images")
     # 显式配置优先（与 astercore/compat/paths.py 用的是同一个键）
     explicit = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
+    host = napcat_cache_host()
     # Windows：本机路径即发送路径（PDF 走 HTTP 直发，不经过框架的出口映射，
     # 所以这里必须一步到位给出 NapCat 真正能读到的路径）
     if _is_windows():
-        root = explicit or local
+        root = host
         return [(root, root)]
     cands = []
-    if explicit:
+    cands.append((host, "/app/cache/images"))
+    if explicit and explicit != host:
         cands.append((explicit, "/app/cache/images"))
-    # Linux+Docker 时代的老路径：**只在非 Windows 上尝试**。
-    # 原因：Windows 上 "/root/napcat/..." 会被当成本盘根目录，os.makedirs 与写
-    # 探针文件都会"成功"（普通用户可以在 C:\ 下建目录），于是"写不进去就换下一个"
-    # 的探测被绕过 → 选中 C:\root\ 下的错误目录。
-    if qq == "740979632":       # 依星
-        cands.append(("/root/napcat/cache/images", "/app/cache/images"))
-        cands.append(("/root/napcat2/cache/images", "/app/cache/images"))
-    elif qq == "2551736206":    # 羽笙
-        cands.append(("/root/napcat2/cache/images", "/app/cache/images"))
-        cands.append(("/root/napcat/cache/images", "/app/cache/images"))
-    else:
+    if local != host:
         cands.append((local, "/app/cache/images"))
-    cands.append((local, "/app/cache/images"))
     # 去重
     seen = set()
     uniq = []

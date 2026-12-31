@@ -48,21 +48,10 @@ def _get_cache_dir():
     global _CACHE_DIR
     if _CACHE_DIR:
         return _CACHE_DIR
-    bot_qq = str(get_config("BOT_QQ", 0))
-    # 显式配置优先（与 astercore/compat/paths.py 用的是同一个键）
-    explicit = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
-    if explicit:
-        _CACHE_DIR = explicit
-    # Linux+Docker 时代的老路径：**只在非 Windows 上采用**。
-    # Windows 上 "/root/napcat/..." 会被当成本盘根目录，makedirs 与写文件都会
-    # "成功"，头像实际落在 C:\root\...，而发送用的 /app/cache/images/... 会被
-    # 映射到 %USERPROFILE%\napcat\cache\images\... → 头像永远发不出去。
-    elif _is_windows() or bot_qq not in ("740979632", "2551736206"):
-        _CACHE_DIR = os.path.expanduser("~/napcat/cache/images")
-    elif bot_qq == "740979632":
-        _CACHE_DIR = "/root/napcat/cache/images"
-    else:
-        _CACHE_DIR = "/root/napcat2/cache/images"
+    # 统一走 utils.paths.napcat_cache_host：显式 NAPCAT_CACHE_HOST 优先，
+    # 否则按当前账号 QQ 探测；Windows 永不采用 /root/...（P2-14 去硬编码 QQ）
+    from utils.paths import napcat_cache_host
+    _CACHE_DIR = napcat_cache_host()
     os.makedirs(_CACHE_DIR, exist_ok=True)
     return _CACHE_DIR
 
