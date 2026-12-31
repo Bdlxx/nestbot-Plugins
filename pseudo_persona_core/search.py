@@ -2,8 +2,8 @@
 """自建搜索服务与工具调用（A-1 阶段 2）：SearchService / ToolRegistry / 工具循环 / 预取。
 
 状态统一从 .state._STATE 读（搜索缓存 `_SEARCH_CACHE` 在 State 上，按账号隔离）。
-仍留在顶层的模型调用 helper（`_post_model` / `_plain_reply` / `_openai_message`）通过
-`bind(host_globals)` + `_h("name")` 注入；阶段 3 它们搬进 models.py 后再改直接相对导入。
+模型调用 helper（`_post_model` / `_plain_reply` / `_openai_message`）已在 models.py（A-1 阶段 3），
+直接 `from . import models as _models` 按模块属性取用（测试 patch `models` 模块属性即可生效）。
 """
 import json
 import re
@@ -11,22 +11,8 @@ import time
 
 import requests
 
+from . import models as _models
 from .state import _STATE
-
-_HOST = None
-
-
-def bind(host):
-    """顶层 pseudo_persona 在 import 期调用，传入 globals()。"""
-    global _HOST
-    _HOST = host
-
-
-def _h(name):
-    try:
-        return _HOST[name]
-    except Exception as e:
-        raise RuntimeError(f"search: 未注入的顶层 helper {name}") from e
 
 
 # ============ 自建联网搜索服务（SearXNG；不使用任何模型厂商服务端搜索工具）============
@@ -242,7 +228,7 @@ def _prefetch_search_reply(mc, api_key, messages, attempt,
         if block and "[搜索失败]" not in block:
             print(f"[AI对话] {attempt} 预取自建搜索：{queries}")
             messages = list(messages) + [{"role": "system", "content": block}]
-    return _h("_plain_reply")(mc, api_key, messages, attempt,
+    return _models._plain_reply(mc, api_key, messages, attempt,
                         (mc.get("protocol") or "openai").strip().lower(),
                         **_call_opts(temperature, max_tokens, timeout))
 
@@ -256,7 +242,7 @@ def _tool_reply(mc, api_key, messages, attempt, tool_schemas=None,
     loop_msgs = list(messages)
     for _round in range(max_rounds + 1):
         try:
-            resp = _h("_post_model")(mc, api_key, loop_msgs, attempt, "openai",
+            resp = _models._post_model(mc, api_key, loop_msgs, attempt, "openai",
                                extra={"tools": schemas}, **opts)
         except Exception as e:
             return None, f"{attempt} 调用失败: {e}"
@@ -268,7 +254,7 @@ def _tool_reply(mc, api_key, messages, attempt, tool_schemas=None,
                                               **opts)
             return None, f"{attempt} API 错误: {resp.status_code}"
         try:
-            msg = _h("_openai_message")(resp)
+            msg = _models._openai_message(resp)
         except Exception as e:
             return None, f"{attempt} 响应解析失败: {e}"
         tool_calls = msg.get("tool_calls") or []
