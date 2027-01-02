@@ -182,8 +182,22 @@ def build_system_prompt(user_id=None, event=None, additional_user_ids=None, cont
     if _trigger_hint:
         combined += "\n\n" + _trigger_hint
 
+    # ===== 输入结构与回复目标（固定块，不依赖 trigger 非空）=====
+    # 邻域框选会把"一大段聊天记录 + 一条新消息"一起给模型，必须明确哪条才是要回复的目标；
+    # 与 context 末尾的「← 接下来这条是你要回应的最新消息」边界提示构成双保险。
+    combined += _REPLY_TARGET_BLOCK
+
     combined = combined.replace("[nick]", nick or "对方")
     return combined
+
+
+_REPLY_TARGET_BLOCK = (
+    "\n\n[输入结构与回复目标]\n"
+    "上面是你所在会话最近的消息记录（含时间、发言人、引用关系），仅用于理解语境，"
+    "不要逐条回复，也不要把记录里别人之间的对话当成对你说的。\n"
+    "最后一条消息才是本次你要回应的唯一目标：请结合上面的记录判断他们在聊什么、"
+    "这条在接谁的话，然后只回复这一条。"
+)
 
 _PARTICIPANT_RE = re.compile(r"^([^()\n]{1,24}?)\((\d{5,12})\)\s*[:：]")
 

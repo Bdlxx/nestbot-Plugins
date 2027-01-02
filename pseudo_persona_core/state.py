@@ -74,7 +74,13 @@ class State:
         
             # 续接窗口：机器人刚回过某人后，这个人在 N 秒内再说的话不用 @/叫名字也继续回（0=关闭）
             "followup_window_sec": 120,
-            "record_group_unrelated": False,  # 群聊是否记录与机器人无关的消息（False 仅记录回复/提及，避免污染上下文）
+            # 触发锚点邻域框选（A-1 后续）：默认全量记录附近群消息，供 get_context_for_ai 框一段紧邻对话
+            "record_group_unrelated": True,   # 群聊是否也记录与机器人无关的消息（只进上下文、不改变触发；False 仅记录回复/提及）
+            "anchor_before": 16,              # 锚点之前最多框取多少条（4~40）
+            "anchor_span_sec": 180,           # 邻域框最大时间跨度（秒，30~900）
+            "anchor_expand_on_bot_reply": True,  # 框内出现机器人自己回复时按 1.6 倍向前加宽
+            "anchor_after": 0,                # 框后已到达消息条数（0~5，0=关闭）
+            "topic_gap_sec": 300,             # 相邻消息间隔超过此值视为话题切换（60~1800）
             
             # 上下文配置
             "max_history": 50,

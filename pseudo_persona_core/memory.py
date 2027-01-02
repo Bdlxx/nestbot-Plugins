@@ -11,6 +11,8 @@ import re
 import threading
 import time
 
+from utils.timeutil import fmt as _tz_fmt
+
 from . import models as _models
 from . import session as _session
 from .config import _atomic_write_json
@@ -297,6 +299,13 @@ def add_to_history(event, role, content, triggered=False, has_image=False, user_
     sender = event.get("sender", {})
     sender_name = sender.get("card") or sender.get("nickname") or ""
 
+    # 引用关系：本条是否回复了某条消息（reply 段的 id），供邻域框渲染「[回复 昵称「原话」]」
+    _reply_to = ""
+    for seg in (event.get("message") or []):
+        if isinstance(seg, dict) and seg.get("type") == "reply":
+            _reply_to = str((seg.get("data") or {}).get("id") or "").strip()
+            break
+
     record = {
         "role": role,
         "content": content,
@@ -307,6 +316,8 @@ def add_to_history(event, role, content, triggered=False, has_image=False, user_
         "has_image": has_image,
         "timestamp": int(time.time())
     }
+    if _reply_to:
+        record["reply_to"] = _reply_to
 
     with _STATE._history_lock:
         if key not in _STATE.message_history:
@@ -318,70 +329,224 @@ def add_to_history(event, role, content, triggered=False, has_image=False, user_
         _session._mark_history_dirty()
 
 
+_ANCHOR_BEFORE_MIN, _ANCHOR_BEFORE_MAX = 4, 40
+_ANCHOR_AFTER_MAX = 5
+
+
+def _cfg_int(key, default, lo, hi):
+    try:
+        v = int(_STATE.CONFIG.get(key, default) or default)
+    except (TypeError, ValueError):
+        v = default
+    return max(lo, min(hi, v))
+
+
+def _record_ts(rec):
+    try:
+        return int(rec.get("timestamp") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _fmt_rel_time(ts, now):
+    """相对时间（北京时间 UTC+8，走 utils.timeutil）；越旧越粗。ts 为 0（老记录无时间戳）由调用方跳过。"""
+    diff = max(0, int(now) - int(ts or 0))
+    if diff < 60:
+        return "[刚才]"
+    if diff < 3600:
+        return "[%d分钟前]" % (diff // 60)
+    if diff < 86400:
+        return "[%s]" % _tz_fmt(ts, "%H:%M:%S")
+    return "[%s]" % _tz_fmt(ts, "%Y-%m-%d %H:%M")
+
+
+def _speaker_prefix(rec, nicknames):
+    """「昵称(uid): 」必须放在 content 行首（prompts._PARTICIPANT_RE 从行首提取参与者名单）。"""
+    uid = str(rec.get("user_id") or "")
+    nick = (nicknames.get(uid) or "").strip() or (rec.get("sender_name") or "").strip()
+    return ("%s(%s): " % (nick, uid)) if nick else ("u%s: " % uid)
+
+
+def _reply_annotation(rec, idx_by_id, nicknames):
+    """命中 reply_to → 「[回复 昵称「原话前30字」]」；未命中降级「[引用消息]」。"""
+    reply_to = str(rec.get("reply_to") or "").strip()
+    if not reply_to:
+        return ""
+    target = idx_by_id.get(reply_to)
+    if not target:
+        return " [引用消息]"
+    if target.get("role") == "assistant":
+        name = "机器人"
+    else:
+        t_uid = str(target.get("user_id") or "")
+        name = ((nicknames.get(t_uid) or "").strip()
+                or (target.get("sender_name") or "").strip() or ("u" + t_uid))
+    text = str(target.get("content") or "").strip().replace("\n", " ")
+    if len(text) > 30:
+        text = text[:30]
+    return " [回复 %s「%s」]" % (name, text)
+
+
+def _render_record(rec, nicknames, idx_by_id, now):
+    """块状渲染单条记录：时间顺序、昵称、QQ、相对时间、引用关系。"""
+    if rec.get("role") == "assistant":
+        # assistant 保持原始内容：勿加「机器人名:」前缀，否则模型会模仿输出带前缀
+        return {"role": "assistant", "content": rec.get("content") or ""}
+    prefix = _speaker_prefix(rec, nicknames)
+    body = str(rec.get("content") or "")
+    ts = _record_ts(rec)
+    rel = _fmt_rel_time(ts, now) if ts else ""
+    ann = _reply_annotation(rec, idx_by_id, nicknames)
+    # 相对时间放在前缀之后，保证「昵称(uid): 」仍在行首，参与者名单提取不受影响
+    content = prefix + (rel + " " if rel else "") + body + ann
+    return {"role": "user", "content": content}
+
+
+def _select_anchor_block(records, anchor_before, span_sec, topic_gap_sec, now):
+    """从 records 末尾向前框选邻域；返回 (时间顺序子列表, 是否在话题间隔处断开)。
+
+    三重边界：① 条数 anchor_before；② 时间跨度 span_sec（老记录无时间戳时跳过跨度判断）；
+    ③ 话题间隔 topic_gap_sec（相邻两条间隔超过即停，硬断点）。
+    """
+    if not records:
+        return [], False
+    selected = []
+    hit_topic_gap = False
+    for i in range(len(records) - 1, -1, -1):
+        rec = records[i]
+        if len(selected) >= anchor_before:
+            break
+        ts = _record_ts(rec)
+        if ts and span_sec > 0 and (now - ts) > span_sec:
+            break
+        if ts and selected and topic_gap_sec > 0:
+            near = _record_ts(selected[0])
+            if near and (near - ts) > topic_gap_sec:
+                hit_topic_gap = True
+                break
+        selected.insert(0, rec)
+    return selected, hit_topic_gap
+
+
+def _build_summary(earlier_records, nicknames, max_lines=12, max_chars=1200):
+    """A 段摘要：邻域框之前更早记录，压缩为带昵称的原话前 50 字。"""
+    if not earlier_records:
+        return ""
+    lines = []
+    for rec in earlier_records[-max_lines:]:
+        if rec.get("role") == "user" and rec.get("user_id"):
+            uid = str(rec["user_id"])
+            nick = nicknames.get(uid, "") or rec.get("sender_name", "")
+            tag = f"{nick}({uid})" if nick else f"u{uid}"
+            lines.append(f"{tag}: {rec['content'][:50]}")
+        else:
+            lines.append(f"机器人: {rec['content'][:50]}")
+    header = "[更早的消息记录 · 仅作背景]"
+    full = header + "\n" + "\n".join(lines) + "\n"
+    while lines and len(full) > max_chars:
+        lines.pop(0)
+        full = header + "\n" + "\n".join(lines) + "\n"
+    return full if lines else ""
+
+
+_BOUNDARY_LINE = "← 接下来这条是你要回应的最新消息（唯一回复对象）"
+_TOPIC_SWITCH = "—— 话题切换 ——"
+_C_AFTER_LABEL = "（随后到达的背景，不是你要回复的对象）"
+
+
 def get_context_for_ai(event):
     with _STATE._history_lock:
         key = _session.get_session_key(event)
-        history = _STATE.message_history.get(key, [])
-        history_copy = list(history)
+        history = list(_STATE.message_history.get(key, []))
 
-    if not history_copy:
+    if not history:
         return []
 
     nicknames = load_nicknames()
-    try:
-        window = int(_STATE.CONFIG.get("context_window", 20) or 20)
-    except Exception:
-        window = 20
-    window = max(1, min(window, 200))
-    raw_limit = window  # S1-4：最近 window 条保持原文；更早的压缩为摘要
+    now = int(time.time())
 
-    summary = ""
-    if len(history_copy) > raw_limit:
-        old = history_copy[:-raw_limit]
-        summary_lines = []
-        for record in old[-12:]:  # 摘要最多 12 条，避免过长
-            if record["role"] == "user" and record.get("user_id"):
-                uid = str(record["user_id"])
-                nick = nicknames.get(uid, "") or record.get("sender_name", "")
-                tag = f"{nick}({uid})" if nick else f"u{uid}"
-                summary_lines.append(f"{tag}: {record['content'][:50]}")
-            else:
-                summary_lines.append(f"机器人: {record['content'][:50]}")
-        if summary_lines:
-            summary = "[历史摘要]\n" + "\n".join(summary_lines) + "\n"
+    anchor_before = _cfg_int("anchor_before", 16, _ANCHOR_BEFORE_MIN, _ANCHOR_BEFORE_MAX)
+    anchor_span_sec = max(0, _cfg_int("anchor_span_sec", 180, 0, 900))
+    anchor_expand = bool(_STATE.CONFIG.get("anchor_expand_on_bot_reply", True))
+    anchor_after = _cfg_int("anchor_after", 0, 0, _ANCHOR_AFTER_MAX)
+    topic_gap_sec = max(0, _cfg_int("topic_gap_sec", 300, 0, 1800))
 
-    recent = history_copy[-window:]
+    # 锚点定位：默认历史末尾（触发条尚未写入，是"末尾的下一个位置"）；若触发条已在历史里则按 msg_id 对齐
+    anchor_idx = len(history)
+    mid = str(event.get("message_id") or "")
+    if mid:
+        for i in range(len(history) - 1, -1, -1):
+            if str(history[i].get("msg_id") or "") == mid:
+                anchor_idx = i
+                break
+    before = history[:anchor_idx]
+    after = history[anchor_idx:]          # 正常为空；触发条已写入时才有
+    if after and mid and str(after[0].get("msg_id") or "") == mid:
+        after = after[1:]                 # 去掉锚点自身，剩下的才是"框后已到达"
+
+    # B 段：两阶段（机器人参与自适应加宽；话题间隔仍是硬断点）
+    block, hit_topic_gap = _select_anchor_block(before, anchor_before, anchor_span_sec, topic_gap_sec, now)
+    if anchor_expand and any(r.get("role") == "assistant" for r in block):
+        eb = max(anchor_before, int(round(anchor_before * 1.6)))
+        es = anchor_span_sec * 1.6 if anchor_span_sec > 0 else 0
+        block, hit_topic_gap = _select_anchor_block(before, eb, es, topic_gap_sec, now)
+
+    # msg_id → record 索引（邻域框 + 最近若干条历史），供 reply_to 命中
+    idx_by_id = {}
+    for rec in history:
+        m = str(rec.get("msg_id") or "")
+        if m:
+            idx_by_id[m] = rec
+
+    # A 段摘要：B 段之前更早的记录
+    block_start = len(before) - len(block)
+    summary_text = _build_summary(before[:block_start], nicknames)
+    topic_switch = _TOPIC_SWITCH if hit_topic_gap else ""
+
+    # 渲染各段
+    block_items = [_render_record(rec, nicknames, idx_by_id, now) for rec in block]
+    c_items = []
+    for rec in after[:anchor_after]:
+        rendered = _render_record(rec, nicknames, idx_by_id, now)
+        rendered["content"] = _C_AFTER_LABEL + rendered["content"]
+        c_items.append(rendered)
+
+    # 字符预算：A 段先裁 → B 段由远及近裁（至少保留最近 2 条）→ 仍超则按字符均摊截断
+    budget = _cfg_int("context_char_budget", 12000, 0, 100000)
+    if budget > 0:
+        def _clen(s):
+            return len(str(s))
+        total = (_clen(summary_text)
+                 + sum(_clen(i["content"]) for i in block_items)
+                 + (_clen(_BOUNDARY_LINE) if block_items else 0)
+                 + sum(_clen(i["content"]) for i in c_items))
+        while total > budget and summary_text:
+            total -= _clen(summary_text)
+            summary_text = ""
+        while total > budget and len(block_items) > 2:
+            total -= _clen(block_items[0]["content"])
+            block_items.pop(0)
+        if total > budget:
+            n = max(1, len(block_items) + len(c_items) + (1 if summary_text else 0))
+            cap = max(200, budget // n)
+            for i in range(len(block_items)):
+                c = block_items[i]["content"]
+                if len(c) > cap:
+                    block_items[i]["content"] = c[:cap] + "…"
+            for i in range(len(c_items)):
+                c = c_items[i]["content"]
+                if len(c) > cap:
+                    c_items[i]["content"] = c[:cap] + "…"
 
     context = []
-    if summary:
-        context.append({"role": "user", "content": summary})
-    for record in recent:
-        if record["role"] == "user" and record.get("user_id"):
-            uid = str(record["user_id"])
-            nick = nicknames.get(uid, "") or record.get("sender_name", "")
-            prefix = f"{nick}({uid}): " if nick else f"u{uid}: "
-            msg = {"role": "user", "content": prefix + record["content"]}
-        else:
-            # assistant/系统消息保持原始内容：勿加「依星:」前缀，
-            # 否则 AI 看到历史里自己带前缀会模仿输出「依星: ...」
-            msg = {"role": record["role"], "content": record["content"]}
-        context.append(msg)
-    # A-3：字符预算（摘要 + 原文），超限从最旧开始裁，至少保留最近 2 条
-    try:
-        budget = int(_STATE.CONFIG.get("context_char_budget", 12000) or 12000)
-    except (TypeError, ValueError):
-        budget = 12000
-    if budget > 0:
-        total = sum(len(str(m.get("content") or "")) for m in context)
-        while total > budget and len(context) > 2:
-            removed = context.pop(0)
-            total -= len(str(removed.get("content") or ""))
-        if total > budget:
-            cap = max(200, budget // max(1, len(context)))
-            for m in context:
-                c = str(m.get("content") or "")
-                if len(c) > cap:
-                    m["content"] = c[:cap] + "…"
+    if summary_text:
+        context.append({"role": "user", "content": summary_text})
+    if topic_switch:
+        context.append({"role": "user", "content": topic_switch})
+    context.extend(block_items)
+    if block_items:
+        context.append({"role": "user", "content": _BOUNDARY_LINE})
+    context.extend(c_items)
     return context
 
 

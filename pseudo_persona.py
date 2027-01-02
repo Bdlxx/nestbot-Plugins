@@ -8,7 +8,7 @@
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "AI 对话插件"
 __plugin_name_en__ = "ai_chat"
-__plugin_version__ = "1.7.7"
+__plugin_version__ = "1.7.8"
 __plugin_desc__ = "AI 对话：普通/伪人两种模式（伪人=装群友混聊）、表情包/语音、随机接话"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]
@@ -226,8 +226,40 @@ __config_schema__ = {
     },
     "record_group_unrelated": {
         "type": "bool", "label": "记录无关群消息", "group": "参数",
-        "path": "record_group_unrelated", "default": False,
-        "help": "群聊里是否也把与机器人无关的消息记进上下文（False 仅记录回复/被@的，避免污染上下文）",
+        "path": "record_group_unrelated", "default": True,
+        "help": "群聊里是否也把与机器人无关的消息记进上下文（只进上下文、不改变触发；"
+                "关闭后仅记录回复/被@的消息，触发点附近可能没有东西可框）",
+    },
+    "anchor_before": {
+        "type": "number", "label": "邻域框条数", "group": "参数",
+        "path": "anchor_before", "min": 4, "max": 40, "step": 1, "unit": "条",
+        "help": "触发这条消息时，把它前面最近多少条一起框给 AI 理解语境（推荐 16 条）。"
+                "与「邻域框时间跨度」同时生效，先撞到哪个边界就在哪停。",
+        "default": 16,
+    },
+    "anchor_span_sec": {
+        "type": "number", "label": "邻域框时间跨度", "group": "参数",
+        "path": "anchor_span_sec", "min": 30, "max": 900, "step": 30, "unit": "秒",
+        "help": "邻域框最多向前框多久（推荐 180 秒）；超过就不再把更早的旧话题硬框进来。",
+        "default": 180,
+    },
+    "anchor_expand_on_bot_reply": {
+        "type": "bool", "label": "机器人参与时加宽", "group": "参数", "advanced": True,
+        "path": "anchor_expand_on_bot_reply", "default": True,
+        "help": "框到的那段里如果出现机器人自己的回复，就按约 1.6 倍再向前多框一点，"
+                "好让「接自己上一句」也有依据；话题断点仍是硬边界。",
+    },
+    "anchor_after": {
+        "type": "number", "label": "框后已到达消息", "group": "参数", "advanced": True,
+        "path": "anchor_after", "min": 0, "max": 5, "step": 1, "unit": "条",
+        "help": "worker 排到时已到达、且晚于这条触发消息的后续消息条数（0=关闭；只作背景、不改变回复对象）。",
+        "default": 0,
+    },
+    "topic_gap_sec": {
+        "type": "number", "label": "话题切换间隔", "group": "参数", "advanced": True,
+        "path": "topic_gap_sec", "min": 60, "max": 1800, "step": 60, "unit": "秒",
+        "help": "相邻两条消息间隔超过这个值就视为换了话题，邻域框在此断开并插入话题分隔。",
+        "default": 300,
     },
     "max_history": {
         "type": "number", "label": "历史消息上限", "group": "参数",
