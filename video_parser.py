@@ -12,7 +12,7 @@ video_parser_core/ 目录为该仓库核心代码的移植（含 astrbot 兼容�
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "视频解析"
 __plugin_name_en__ = "video_parser"
-__plugin_version__ = "1.0.1"
+__plugin_version__ = "1.0.2"
 __plugin_desc__ = "多平台视频/图文解析去水印（B站/抖音/微博/小红书/快手/YouTube等16平台）"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual", "official"]
@@ -980,7 +980,7 @@ def _napcat_in_group(gid):
             return bool(cached)
     except Exception:
         pass
-    now = time.time()
+    now = _time.time()      # 本模块只导入 time as _time（原来写 time.time() 会 NameError）
     cache = _napcat_group_cache
     if cache["ts"] and now - cache["ts"] < 60:
         return gid in cache["ids"]
@@ -994,7 +994,7 @@ def _napcat_in_group(gid):
             ids = {str(g.get("group_id")) for g in (d.get("data") or []) if g.get("group_id")}
     except Exception as e:
         vlog("debug", f"取 NapCat 群列表失败（按官方单通道处理）：{e}")
-    cache["ts"] = time.time()
+    cache["ts"] = _time.time()
     cache["ids"] = ids
     if ids:
         try:

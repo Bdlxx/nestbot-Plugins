@@ -5,6 +5,7 @@
 事件/权限走 .events；历史与记忆走 .memory；模型库走 .models；配置保存与消息文案走 .config。
 """
 import base64
+import os
 
 from utils.api import send_message
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
@@ -78,8 +79,14 @@ def _cmd_model_list(event, raw, kw):
     try:
         import utils.model_card as _mc
         path = _mc.render_model_list(rows, subtitle)
-        with open(path, "rb") as fp:
-            b64 = base64.b64encode(fp.read()).decode()
+        try:
+            with open(path, "rb") as fp:
+                b64 = base64.b64encode(fp.read()).decode()
+        finally:
+            try:
+                os.remove(path)      # 临时卡片图读完即删（避免 data/status_img 膨胀）
+            except Exception:
+                pass
         send_message(event, [{"type": "image", "data": {"file": "base64://" + b64}}])
         return True
     except Exception as e:
